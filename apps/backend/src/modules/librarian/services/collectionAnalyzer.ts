@@ -547,8 +547,11 @@ function ownExtras(candidates: CollectionCandidate[], groups: Group[], extras: s
   return leftovers.sort(compare);
 }
 
-export async function analyzeCollection(input: string, options: { signal?: AbortSignal } = {}): Promise<CollectionPreview> {
-  const { signal } = options;
+export async function analyzeCollection(input: string, options: {
+  signal?: AbortSignal;
+  onAudioProgress?: (processed: number, total: number) => void;
+} = {}): Promise<CollectionPreview> {
+  const { signal, onAudioProgress } = options;
   signal?.throwIfAborted();
   if (!(await fs.promises.lstat(input)).isDirectory()) throw new Error("Collection must be a directory");
   const root = await fs.promises.realpath(input);
@@ -556,6 +559,8 @@ export async function analyzeCollection(input: string, options: { signal?: Abort
   const files = await inventory(root, warnings, signal);
   const incompleteInventory = warnings.length > 0;
   const audio = files.filter(file => isAudio(file.path));
+  let processed = 0;
+  onAudioProgress?.(processed, audio.length);
   const taggedAudio = await Promise.all(audio.map(file => metadataLimit(async (): Promise<AudioFile> => {
     signal?.throwIfAborted();
     try {
@@ -564,6 +569,9 @@ export async function analyzeCollection(input: string, options: { signal?: Abort
       signal?.throwIfAborted();
       warnings.push("Could not read audio metadata: " + file.path);
       return { path: file.path, tags: {} };
+    } finally {
+      processed += 1;
+      onAudioProgress?.(processed, audio.length);
     }
   })));
   const directories = new Map<string, AudioFile[]>();
