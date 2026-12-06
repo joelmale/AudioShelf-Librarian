@@ -95,12 +95,13 @@ export async function torrentArchiveBlocker(source: string, qbit: Pick<QBittorre
   }
 }
 
-async function inventory(source: string, expectedDevice?: number) {
+async function inventory(source: string, expectedDevice?: number, signal?: AbortSignal) {
   const files = new Map<string, boolean>();
   const directories = new Set<string>();
   const digest = createHash("sha256");
   let entries = 0;
   async function walk(folder: string, depth: number) {
+    signal?.throwIfAborted();
     if (depth > MAX_DEPTH) throw new CollectionConflict("The source contains folders nested too deeply to preview.");
     const before = await fs.lstat(folder);
     if (!before.isDirectory() || (expectedDevice !== undefined && before.dev !== expectedDevice)) {
@@ -110,6 +111,7 @@ async function inventory(source: string, expectedDevice?: number) {
     if (identity.ino) directories.add(`${identity.dev}:${identity.ino}`);
     const children = (await fs.readdir(folder, { withFileTypes: true })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     for (const child of children) {
+      signal?.throwIfAborted();
       if (++entries > MAX_ENTRIES) throw new CollectionConflict("The source contains too many entries to preview.");
       const file = await exact(path.join(folder, child.name), source);
       const stat = await fs.lstat(file);
@@ -180,7 +182,8 @@ export class InboxArchive {
     return { inbox, root };
   }
 
-  async preview(input: string, title: string) {
+  async preview(input: string, title: string, signal?: AbortSignal, onAudioProgress?: (processed: number, total: number) => void) {
+    signal?.throwIfAborted();
     const { inbox, root } = await this.roots();
     const result = { title, importedBooks: 0, duplicateBooks: 0, audioFiles: 0, otherFiles: 0,
       blockers: [] as string[], token: undefined as string | undefined, destination: path.join(this.deps.inbox(), INBOX_ARCHIVE) };
@@ -200,8 +203,9 @@ export class InboxArchive {
       return result;
     }
     try {
-      const snap = await inventory(source);
-      const coverage = await this.deps.review.cleanupCoverage(source);
+      const snap = await inventory(source, undefined, signal);
+      const coverage = await this.deps.review.cleanupCoverage(source, signal, onAudioProgress);
+      signal?.throwIfAborted();
       result.importedBooks = coverage.importedBooks;
       result.duplicateBooks = coverage.duplicateBooks;
       result.audioFiles = [...snap.files.values()].filter(Boolean).length;
@@ -211,9 +215,11 @@ export class InboxArchive {
         result.blockers.push("The folder still contains audio without a resolved book decision.");
       }
       const torrent = await this.deps.torrentBlocker(source, snap.directories);
+      signal?.throwIfAborted();
       if (torrent) result.blockers.push(torrent);
       if (!result.blockers.length) result.token = snap.fingerprint;
     } catch (error) {
+      signal?.throwIfAborted();
       result.blockers.push(error instanceof CollectionConflict ? error.message : "Could not verify every file in the source folder.");
     }
     return result;

@@ -266,6 +266,39 @@ describe("Collection review", () => {
     }));
   });
 
+  it("retries a cleanup gateway timeout and shows streamed verification progress", async () => {
+    const fetchMock = await openReview({
+      ...preview,
+      counts: { imported: 1, held: 0, failed: 0, remaining: 1 },
+    });
+    fetchMock.mockResolvedValueOnce(new Response("<html>Gateway Time-out</html>", { status: 504 }));
+    await click(button("Review cleanup"));
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("The cleanup preview timed out.");
+
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(current) { controller = current; } });
+    fetchMock.mockResolvedValueOnce(new Response(body, { headers: { "Content-Type": "application/x-ndjson" } }));
+    await click(button("Recheck cleanup"));
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/librarian/collections/collection-a/cleanup", expect.objectContaining({
+      headers: { Accept: "application/x-ndjson" },
+    }));
+    const encoder = new TextEncoder();
+    await act(async () => {
+      controller.enqueue(encoder.encode(JSON.stringify({ progress: { phase: "audio", processed: 2, total: 3 } }) + "\n"));
+    });
+    expect(document.querySelector('[role="status"].intake-activity')?.textContent).toContain("Checked 2 of 3 audio files");
+    await act(async () => {
+      controller.enqueue(encoder.encode(JSON.stringify({ data: {
+        title: "Test collection", importedBooks: 1, duplicateBooks: 0, audioFiles: 3, otherFiles: 0,
+        destination: "/archive/Test collection", blockers: ["There are unresolved audio files."],
+      } }) + "\n"));
+      controller.close();
+    });
+    expect(document.querySelector('[role="alert"]')).toBeNull();
+    expect(document.querySelector(".intake-activity")).toBeNull();
+    expect(button("Move to archive").disabled).toBe(true);
+  });
+
   it("requires a fresh preview after a stale archive request and supports restoring the archived source", async () => {
     const imported = {
       ...preview,

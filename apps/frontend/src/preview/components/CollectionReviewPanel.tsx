@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { errorMessage } from "@audioshelf/shared";
 import { ArrowLeft, BookOpen, CheckCircle2, CircleAlert, Inbox, RefreshCw } from "lucide-react";
 import { IntakeArchiveHistory, IntakeCleanup, intakeRequest as collectionRequest } from "./IntakeCleanup.js";
+import { requestIntakePreview, type PreviewProgress } from "./intakePreviewRequest.js";
 import "./CollectionReviewPanel.css";
 
 interface CollectionSummary {
@@ -62,11 +63,6 @@ interface Draft extends BookGroup {
 
 const endpoint = "/api/librarian/collections";
 const MAX_SELECTED_BOOKS = 100;
-const previewStreamType = "application/x-ndjson";
-
-type PreviewProgress =
-  | { phase: "library" | "inventory" }
-  | { phase: "audio" | "books"; processed: number; total: number };
 
 function previewStatus(progress: PreviewProgress): string {
   if (progress.phase === "library") return "Checking the library for matches…";
@@ -78,36 +74,8 @@ function previewStatus(progress: PreviewProgress): string {
   return "Preparing book review…";
 }
 
-async function requestCollectionPreview(url: string, signal: AbortSignal, onProgress: (status: string) => void) {
-  const response = await fetch(url, { signal, headers: { Accept: previewStreamType } });
-  if (response.ok && response.headers.get("content-type")?.startsWith(previewStreamType) && response.body) {
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = "";
-    try {
-      while (true) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        buffer += chunk.value;
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const line of lines) {
-          const message = JSON.parse(line) as { progress?: PreviewProgress; data?: CollectionPreview; error?: string };
-          if (message.error) throw new Error(message.error);
-          if (message.data) return message.data;
-          if (message.progress) onProgress(previewStatus(message.progress));
-        }
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    throw new Error("The collection preview was interrupted. Open the collection again to retry.");
-  }
-
-  const payload = await response.json().catch(() => null) as { data?: CollectionPreview; error?: string } | null;
-  if (response.ok && payload?.data) return payload.data;
-  if (payload?.error) throw new Error(payload.error);
-  if (response.status === 504) throw new Error("The collection preview timed out. Open the collection again to retry.");
-  throw new Error("The collection preview could not be loaded. Open the collection again to retry.");
+function requestCollectionPreview(url: string, signal: AbortSignal, onProgress: (status: string) => void) {
+  return requestIntakePreview<CollectionPreview>(url, signal, "collection preview", progress => onProgress(previewStatus(progress)));
 }
 
 function readyForSelection(draft: Draft): boolean {

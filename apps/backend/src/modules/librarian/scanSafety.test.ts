@@ -412,6 +412,13 @@ describe("plan-only scan session routes", () => {
     const archiveList = baseUrl + "/inbox/archive";
     const { data: plan } = await fetch(cleanup).then(response => response.json());
     expect(plan).toMatchObject({ audioFiles: 2, duplicateBooks: 2, blockers: [], token: expect.any(String) });
+    const stream = await fetch(cleanup, { headers: { Accept: "application/x-ndjson" } });
+    expect(stream.headers.get("content-type")).toContain("application/x-ndjson");
+    expect(stream.headers.get("x-accel-buffering")).toBe("no");
+    const events = (await stream.text()).trim().split("\n").map(line => JSON.parse(line));
+    expect(events[0]).toEqual({ progress: { phase: "inventory" } });
+    expect(events.at(-1)).toEqual({ data: plan });
+    expect(fs.existsSync(pack)).toBe(true);
     const archived = await post(cleanup, { token: plan.token });
     expect(archived.status).toBe(200);
     const { data: item } = await archived.json();
