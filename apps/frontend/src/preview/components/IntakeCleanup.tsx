@@ -101,7 +101,7 @@ export function IntakeCleanup({ url, onBack, onArchived }: {
       <div><h2 id="intake-cleanup-heading">Cleanup preview</h2>{preview && <p>{preview.title}</p>}</div>
       <button type="button" className="v2-button-secondary" disabled={busy} onClick={() => void perform()}><RefreshCw size={15} /> Recheck cleanup</button>
     </header>
-    {busy && <p role="status" className="intake-notice">Checking the inbox source and library copies…</p>}
+    {busy && <p role="status" className="intake-notice intake-activity">Checking the inbox source and library copies…</p>}
     {error && <p role="alert" className="intake-notice intake-notice-warning">{error}</p>}
     {preview && <div className="intake-cleanup-grid">
       <section className="intake-cleanup-card">
@@ -166,7 +166,7 @@ export function IntakeArchiveHistory({ onBack, initialNotice }: { onBack: () => 
     <p className="intake-muted">AudioShelf permanently deletes archives after 60 days to reclaim disk space.</p>
     {notice && <p className="intake-notice" role="status">{notice}</p>}
     {error && <p className="intake-notice intake-notice-warning" role="alert">{error}</p>}
-    {!history && !error && <p className="intake-muted" role="status">Loading archive history…</p>}
+    {!history && !error && <p className="intake-muted intake-activity" role="status">Loading archive history…</p>}
     {history?.length === 0 && <p className="intake-muted">No archived folders.</p>}
     {!!history?.length && <ul className="intake-queue">{history.map(item => <li className="intake-archive-row" key={item.id}>
       <div className="intake-queue-title">

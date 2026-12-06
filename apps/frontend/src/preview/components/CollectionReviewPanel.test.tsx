@@ -83,18 +83,19 @@ describe("Collection review", () => {
     expect(fetchMock).toHaveBeenLastCalledWith("/api/librarian/collections/collection-a", expect.objectContaining({
       headers: { Accept: "application/x-ndjson" },
     }));
-    expect(document.body.textContent).toContain("Preparing book review");
+    expect(document.querySelector('[role="status"].intake-activity')?.textContent).toContain("Preparing book review");
     const encoder = new TextEncoder();
     await act(async () => {
       const message = JSON.stringify({ progress: { phase: "audio", processed: 2, total: 3 } }) + "\n";
       streamController.enqueue(encoder.encode(message.slice(0, 10)));
       streamController.enqueue(encoder.encode(message.slice(10)));
     });
-    expect(document.body.textContent).toContain("Checked 2 of 3 audio files");
+    expect(document.querySelector('[role="status"].intake-activity')?.textContent).toContain("Checked 2 of 3 audio files");
     await act(async () => {
       streamController.enqueue(encoder.encode(JSON.stringify({ data: preview }) + "\n"));
       streamController.close();
     });
+    expect(document.querySelector(".intake-activity")).toBeNull();
     expect(group("Alpha").textContent).toContain("Select for import");
   });
 

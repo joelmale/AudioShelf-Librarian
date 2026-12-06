@@ -365,10 +365,10 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
       {unassigned.length > 0 && <span><strong>{unassigned.length}</strong> Unassigned files</span>}
     </div>
     {previewLoading && <div className="intake-notice intake-review-toolbar">
-      <span role="status">{previewLoading}</span>
+      <span className="intake-activity" role="status">{previewLoading}</span>
       <button type="button" className="v2-button-secondary" onClick={() => pendingRequest.current?.abort()}>Cancel preview</button>
     </div>}
-    {running && <p className="intake-notice" role="status">{running.total ? "Processed " + running.processed + " of " + running.total + (running.total === 1 ? " book" : " books") : "Checking files and library matches…"}</p>}
+    {running && <p className="intake-notice intake-activity" role="status">{running.total ? "Processed " + running.processed + " of " + running.total + (running.total === 1 ? " book" : " books") : "Checking files and library matches…"}</p>}
     {error && <p className="intake-notice intake-notice-warning" role="alert">{error}{refreshRequired && " Refresh the preview to continue."}</p>}
     {notice && <p className="intake-notice" role="status">{notice}</p>}
     {preview.libraryAvailable === false && <p className="intake-notice intake-notice-warning"><CircleAlert size={17} /> Audiobookshelf is unavailable. Automatic selection is paused until the library check succeeds.</p>}
@@ -652,9 +652,9 @@ export function CollectionReviewPanel({ initialCollectionId }: { initialCollecti
       </div>
     </header>
     {preparing ? <div className="intake-notice intake-review-toolbar">
-      <span role="status"><strong>{preparing.title}</strong> · {preparing.status}</span>
+      <span className="intake-activity" role="status"><strong>{preparing.title}</strong> · {preparing.status}</span>
       <button type="button" className="v2-button-secondary" onClick={() => request.current?.abort()}>Cancel preview</button>
-    </div> : loading && <p className="intake-notice" role="status">Checking inbox…</p>}
+    </div> : loading && <p className="intake-notice intake-activity" role="status">Checking inbox…</p>}
     {error && <p className="intake-notice intake-notice-warning" role="alert">{error}</p>}
     {inbox?.partial && <p className="intake-notice intake-notice-warning">Some files or folders could not be counted. Displayed counts may be incomplete.</p>}
     {inbox && <div className="intake-summary" role="status">
