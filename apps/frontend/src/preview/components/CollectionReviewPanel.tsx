@@ -62,6 +62,53 @@ interface Draft extends BookGroup {
 
 const endpoint = "/api/librarian/collections";
 const MAX_SELECTED_BOOKS = 100;
+const previewStreamType = "application/x-ndjson";
+
+type PreviewProgress =
+  | { phase: "library" | "inventory" }
+  | { phase: "audio" | "books"; processed: number; total: number };
+
+function previewStatus(progress: PreviewProgress): string {
+  if (progress.phase === "library") return "Checking the library for matches…";
+  if (progress.phase === "inventory") return "Finding audio files…";
+  if ("processed" in progress) {
+    const unit = progress.phase === "audio" ? "audio files" : "book groups";
+    return "Checked " + progress.processed.toLocaleString() + " of " + progress.total.toLocaleString() + " " + unit + "…";
+  }
+  return "Preparing book review…";
+}
+
+async function requestCollectionPreview(url: string, signal: AbortSignal, onProgress: (status: string) => void) {
+  const response = await fetch(url, { signal, headers: { Accept: previewStreamType } });
+  if (response.ok && response.headers.get("content-type")?.startsWith(previewStreamType) && response.body) {
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    try {
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        buffer += chunk.value;
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          const message = JSON.parse(line) as { progress?: PreviewProgress; data?: CollectionPreview; error?: string };
+          if (message.error) throw new Error(message.error);
+          if (message.data) return message.data;
+          if (message.progress) onProgress(previewStatus(message.progress));
+        }
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    throw new Error("The collection preview was interrupted. Open the collection again to retry.");
+  }
+
+  const payload = await response.json().catch(() => null) as { data?: CollectionPreview; error?: string } | null;
+  if (response.ok && payload?.data) return payload.data;
+  if (payload?.error) throw new Error(payload.error);
+  if (response.status === 504) throw new Error("The collection preview timed out. Open the collection again to retry.");
+  throw new Error("The collection preview could not be loaded. Open the collection again to retry.");
+}
 
 function readyForSelection(draft: Draft): boolean {
   return Boolean(draft.suggestion?.ready && !draft.suggestion.duplicate
@@ -124,10 +171,11 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
   const [notice, setNotice] = useState("");
   const [cleanup, setCleanup] = useState(openCleanup);
   const [running, setRunning] = useState<{ processed: number; total: number } | null>(null);
+  const [previewLoading, setPreviewLoading] = useState("");
   const nextDraft = useRef(0);
   const requestPending = useRef(false);
-  const pendingImport = useRef<AbortController | null>(null);
-  useEffect(() => () => pendingImport.current?.abort(), []);
+  const pendingRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => pendingRequest.current?.abort(), []);
   const url = endpoint + "/" + encodeURIComponent(collection.id);
   const approved = drafts.filter((draft) => draft.approved);
   const duplicateDrafts = drafts.filter(draft => draft.suggestion?.duplicate && draft.title === draft.suggestion.title && draft.author === draft.suggestion.author);
@@ -230,7 +278,7 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
     if (requestPending.current || refreshRequired) return;
     requestPending.current = true;
     const request = new AbortController();
-    pendingImport.current = request;
+    pendingRequest.current = request;
     setError("");
     setBusy(true);
     setRunning({ processed: 0, total: groups?.length ?? 0 });
@@ -258,7 +306,7 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
       setError(errorMessage(cause));
       setRefreshRequired(true);
     } finally {
-      pendingImport.current = null;
+      pendingRequest.current = null;
       setRunning(null);
       setBusy(false);
       requestPending.current = false;
@@ -268,14 +316,24 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
   async function refresh() {
     if (requestPending.current) return;
     requestPending.current = true;
+    const request = new AbortController();
+    pendingRequest.current = request;
     setBusy(true);
     setError("");
+    setPreviewLoading("Preparing book review…");
     try {
-      applyPreview(await collectionRequest<CollectionPreview>(url), true);
-      setRefreshRequired(false);
+      const next = await requestCollectionPreview(url, request.signal, status => {
+        if (!request.signal.aborted) setPreviewLoading(status);
+      });
+      if (!request.signal.aborted) {
+        applyPreview(next, true);
+        setRefreshRequired(false);
+      }
     } catch (cause) {
-      setError(errorMessage(cause));
+      if (!request.signal.aborted) setError(errorMessage(cause));
     } finally {
+      pendingRequest.current = null;
+      setPreviewLoading("");
       setBusy(false);
       requestPending.current = false;
     }
@@ -306,6 +364,10 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
       {confirmed.length > 0 && <span><strong>{confirmed.length}</strong> Duplicates resolved</span>}
       {unassigned.length > 0 && <span><strong>{unassigned.length}</strong> Unassigned files</span>}
     </div>
+    {previewLoading && <div className="intake-notice intake-review-toolbar">
+      <span role="status">{previewLoading}</span>
+      <button type="button" className="v2-button-secondary" onClick={() => pendingRequest.current?.abort()}>Cancel preview</button>
+    </div>}
     {running && <p className="intake-notice" role="status">{running.total ? "Processed " + running.processed + " of " + running.total + (running.total === 1 ? " book" : " books") : "Checking files and library matches…"}</p>}
     {error && <p className="intake-notice intake-notice-warning" role="alert">{error}{refreshRequired && " Refresh the preview to continue."}</p>}
     {notice && <p className="intake-notice" role="status">{notice}</p>}
@@ -474,6 +536,7 @@ export function CollectionReviewPanel({ initialCollectionId }: { initialCollecti
   const [selected, setSelected] = useState<{ collection: CollectionSummary; preview: CollectionPreview; openCleanup: boolean } | null>(null);
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [preparing, setPreparing] = useState<{ title: string; status: string } | null>(null);
   const [error, setError] = useState("");
   const requested = useRef<string | undefined>(undefined);
   const request = useRef<AbortController | null>(null);
@@ -484,10 +547,13 @@ export function CollectionReviewPanel({ initialCollectionId }: { initialCollecti
     const current = new AbortController();
     request.current = current;
     setLoading(!quiet);
+    setPreparing(collection ? { title: collection.title, status: "Preparing book review…" } : null);
     if (!quiet) setError("");
     try {
       if (collection) {
-        const preview = await collectionRequest<CollectionPreview>(endpoint + "/" + encodeURIComponent(collection.id), { signal: current.signal });
+        const preview = await requestCollectionPreview(endpoint + "/" + encodeURIComponent(collection.id), current.signal, status => {
+          if (!current.signal.aborted) setPreparing({ title: collection.title, status });
+        });
         if (!current.signal.aborted) setSelected({ collection: { ...collection, title: preview.title ?? collection.title }, preview, openCleanup });
       } else {
         const snapshot = await collectionRequest<InboxSnapshot>("/api/librarian/inbox", { signal: current.signal });
@@ -496,7 +562,11 @@ export function CollectionReviewPanel({ initialCollectionId }: { initialCollecti
     } catch (cause) {
       if (!current.signal.aborted) setError(errorMessage(cause));
     } finally {
-      if (request.current === current) { request.current = null; setLoading(false); }
+      if (request.current === current) {
+        request.current = null;
+        setLoading(false);
+        setPreparing(null);
+      }
     }
   }, []);
 
@@ -581,7 +651,10 @@ export function CollectionReviewPanel({ initialCollectionId }: { initialCollecti
         <button type="button" className="v2-button-secondary" disabled={loading} onClick={() => { request.current?.abort(); setArchiveNotice(""); }}>Archive history</button>
       </div>
     </header>
-    {loading && <p className="intake-notice" role="status">Checking inbox…</p>}
+    {preparing ? <div className="intake-notice intake-review-toolbar">
+      <span role="status"><strong>{preparing.title}</strong> · {preparing.status}</span>
+      <button type="button" className="v2-button-secondary" onClick={() => request.current?.abort()}>Cancel preview</button>
+    </div> : loading && <p className="intake-notice" role="status">Checking inbox…</p>}
     {error && <p className="intake-notice intake-notice-warning" role="alert">{error}</p>}
     {inbox?.partial && <p className="intake-notice intake-notice-warning">Some files or folders could not be counted. Displayed counts may be incomplete.</p>}
     {inbox && <div className="intake-summary" role="status">

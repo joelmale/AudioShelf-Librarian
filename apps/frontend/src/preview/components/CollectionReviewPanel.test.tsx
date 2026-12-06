@@ -54,11 +54,11 @@ async function choose(title: string, value: string) {
   await act(async () => { select.value = value; select.dispatchEvent(new Event("change", { bubbles: true })); });
 }
 
-async function openReview(initial = preview) {
+async function openReview(initial = preview, reviewResponse = response(initial)) {
   const fetchMock = vi.spyOn(globalThis, "fetch")
     .mockRejectedValue(new Error("Unexpected collection request"))
     .mockResolvedValueOnce(response({ path: "/inbox", partial: false, rows: [{ name: "Test collection", collectionId: "collection-a", status: "review", kind: "directory", audioFiles: 3, otherFiles: 0, partial: false }] }))
-    .mockResolvedValueOnce(response(initial));
+    .mockResolvedValueOnce(reviewResponse);
   const element = document.createElement("div");
   document.body.append(element);
   root = createRoot(element);
@@ -75,6 +75,33 @@ afterEach(() => {
 });
 
 describe("Collection review", () => {
+  it("shows progress for a large collection and opens the review when the preview arrives", async () => {
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(controller) { streamController = controller; } });
+    const reviewResponse = new Response(body, { headers: { "Content-Type": "application/x-ndjson" } });
+    const fetchMock = await openReview(preview, reviewResponse);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/librarian/collections/collection-a", expect.objectContaining({
+      headers: { Accept: "application/x-ndjson" },
+    }));
+    expect(document.body.textContent).toContain("Preparing book review");
+    const encoder = new TextEncoder();
+    await act(async () => {
+      const message = JSON.stringify({ progress: { phase: "audio", processed: 2, total: 3 } }) + "\n";
+      streamController.enqueue(encoder.encode(message.slice(0, 10)));
+      streamController.enqueue(encoder.encode(message.slice(10)));
+    });
+    expect(document.body.textContent).toContain("Checked 2 of 3 audio files");
+    await act(async () => {
+      streamController.enqueue(encoder.encode(JSON.stringify({ data: preview }) + "\n"));
+      streamController.close();
+    });
+    expect(group("Alpha").textContent).toContain("Select for import");
+  });
+
+  it("explains a proxy timeout without showing a JSON parser error", async () => {
+    await openReview(preview, new Response("<html>Gateway Time-out</html>", { status: 504 }));
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("The collection preview timed out");
+  });
   it("shows source, import and decision counts and separates system items", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(response({ path: "/inbox", partial: false, itemsOnDisk: 1, systemItems: ["@eaDir", ".DS_Store"], rows: [
       { name: "Pack download", title: "Test collection", collectionId: "collection-a", status: "review", kind: "directory", layout: "collection", audioFiles: 25, otherFiles: 1, importedBooks: 22, pendingAudioFiles: 3, partial: false },
@@ -155,7 +182,10 @@ describe("Collection review", () => {
     expect(document.querySelector("form > fieldset")?.hasAttribute("disabled")).toBe(true);
     fetchMock.mockResolvedValueOnce(response({ ...preview, fingerprint: "revision-2", candidates: [beta] }));
     await click(button("Refresh preview"));
-    expect(fetchMock).toHaveBeenLastCalledWith("/api/librarian/collections/collection-a", undefined);
+    expect(fetchMock).toHaveBeenLastCalledWith("/api/librarian/collections/collection-a", {
+      headers: { Accept: "application/x-ndjson" },
+      signal: expect.any(AbortSignal),
+    });
     expect(document.querySelector("legend")?.textContent).toBe("Beta");
     expect(button("Import selected books (0)").disabled).toBe(true);
   });

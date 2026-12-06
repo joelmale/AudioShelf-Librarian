@@ -8,6 +8,7 @@ import cron from "node-cron";
 import { parseBlob } from "music-metadata";
 import type { Book, OrganizationAction } from "@audioshelf/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CollectionReview } from "./services/collectionReview.js";
 import { SettingsStore } from "../../config/settings.js";
 import type { WsRouter } from "../../websocket/index.js";
 import { AudiobookOrganizer } from "./services/organizer.js";
@@ -296,6 +297,33 @@ describe("plan-only scan session routes", () => {
     expect(list.data).toEqual([{ id: jobs.data[0].items[0].id, title: "Package", complete: false }]);
     const preview = await fetch(baseUrl + "/collections/" + list.data[0].id).then(response => response.json());
     expect(preview.data.candidates.flatMap((book: { files: string[] }) => book.files)).toContain("Another Book/audio.m4b");
+
+    type Preview = Awaited<ReturnType<CollectionReview["preview"]>>;
+    let finishPreview!: (value: Preview) => void;
+    const completed = new Promise<Preview>(resolve => { finishPreview = resolve; });
+    vi.spyOn(CollectionReview.prototype, "preview").mockImplementationOnce(() => completed);
+    try {
+      const stream = await fetch(baseUrl + "/collections/" + list.data[0].id, {
+        headers: { Accept: "application/x-ndjson" },
+        signal: AbortSignal.timeout(9_000),
+      });
+      expect(stream.headers.get("content-type")).toContain("application/x-ndjson");
+      expect(stream.headers.get("x-accel-buffering")).toBe("no");
+      const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+      try {
+        // A proxy must receive bytes while the preview is still pending.
+        expect((await reader.read()).value).toBe('{"progress":{"phase":"library"}}\n');
+        expect((await reader.read()).value).toBe('{"progress":{"phase":"inventory"}}\n');
+        finishPreview(preview.data);
+        let remainder = "";
+        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) remainder += chunk.value;
+        expect(JSON.parse(remainder.trim())).toEqual(preview);
+      } finally {
+        reader.releaseLock();
+      }
+    } finally {
+      finishPreview(preview.data);
+    }
     expect(fs.readdirSync(inboxDir)).toEqual(before);
     const inventory = await fetch(baseUrl + "/inbox").then(response => response.json());
     expect(inventory.data.rows).toEqual(expect.arrayContaining([expect.objectContaining({
@@ -332,7 +360,7 @@ describe("plan-only scan session routes", () => {
     expect(fs.readFileSync(path.join(imported.action.target_path, "00001 - audio.m4b"), "utf8")).toBe("synthetic separate book");
     expect(fs.readFileSync(otherBook, "utf-8")).toBe("synthetic separate book");
     expect(fs.readFileSync(firstTrack, "utf-8")).toBe("synthetic track");
-  });
+  }, 15_000);
 
   it("resolves duplicate-only collections, archives them, and restores the original review after the name is reused", async () => {
     vi.mocked(MetadataScanner.prototype.scanTarget).mockRestore();

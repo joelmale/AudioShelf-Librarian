@@ -469,17 +469,43 @@ export function createLibrarianRouter(
     const item = collectionParent(String(req.params.id));
     if (!item) { res.status(404).json({ error: "No collection is waiting for review" }); return; }
     const controller = new AbortController();
-    const abort = () => controller.abort();
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    const abort = () => {
+      clearInterval(heartbeat);
+      controller.abort();
+    };
     res.once("close", abort);
+    const mediaType = "application/x-ndjson";
+    const streamed = req.get("accept") === mediaType;
+    let progress: { phase: "library" | "inventory" | "audio" | "books"; processed?: number; total?: number } = { phase: "library" };
+    const write = (event: object) => res.write(JSON.stringify(event) + "\n");
+    const report = () => {
+      if (!controller.signal.aborted && !res.writableNeedDrain) write({ progress });
+    };
+    res.vary("Accept");
     try {
+      if (streamed) {
+        res.set({ "Content-Type": mediaType, "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
+        report();
+        heartbeat = setInterval(report, 5_000);
+      }
+
       const libraryAvailable = !collectionReview.busy && await refreshCollectionCache();
-      const preview = await collectionReview.preview(item.action.source_path, controller.signal, libraryAvailable);
-      res.json({ data: { ...preview, title: item.action.book.title } });
+      progress = { phase: "inventory" };
+      const preview = await collectionReview.preview(item.action.source_path, controller.signal, libraryAvailable,
+        streamed ? (phase, processed, total) => { progress = { phase, processed, total }; } : undefined);
+      if (controller.signal.aborted) return;
+      const result = { data: { ...preview, title: item.action.book.title } };
+      if (streamed) res.end(JSON.stringify(result) + "\n");
+      else res.json(result);
     } catch (err) {
       if (!controller.signal.aborted) {
-        res.status(err instanceof PathSecurityError ? 400 : 422).json({ error: errorMessage(err) });
+        const result = { error: errorMessage(err) };
+        if (streamed) res.end(JSON.stringify(result) + "\n");
+        else res.status(err instanceof PathSecurityError ? 400 : 422).json(result);
       }
     } finally {
+      clearInterval(heartbeat);
       res.off("close", abort);
     }
   });

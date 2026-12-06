@@ -325,19 +325,28 @@ export class CollectionReview {
     return { importedBooks: imported.length, duplicateBooks: duplicates.length, covered, blockers };
   }
 
-  async preview(input: string, signal?: AbortSignal, libraryAvailable = true) {
+  async preview(input: string, signal?: AbortSignal, libraryAvailable = true,
+    onProgress?: (phase: "audio" | "books", processed: number, total: number) => void) {
+    signal?.throwIfAborted();
     const source = await this.source(input);
-    const preview = await analyzeCollection(source, { signal });
-    return this.view(source, preview, libraryAvailable);
+    const preview = await analyzeCollection(source, {
+      signal,
+      onAudioProgress: (processed, total) => onProgress?.("audio", processed, total),
+    });
+    return this.view(source, preview, libraryAvailable, signal, onProgress);
   }
 
-  private async view(source: string, preview: CollectionPreview, libraryAvailable: boolean) {
+  private async view(source: string, preview: CollectionPreview, libraryAvailable: boolean, signal?: AbortSignal,
+    onProgress?: (phase: "books", processed: number, total: number) => void) {
+    signal?.throwIfAborted();
     const { record, expired } = await this.reconcile(source, preview);
     const duplicates = record.duplicates ?? [];
     const done = new Set([...record.groups.filter(group => group.state === "imported"), ...duplicates].flatMap(group => group.files));
     const reserved = new Set([...record.groups, ...duplicates].flatMap(group => group.files));
     const candidates = [];
     for (const candidate of preview.candidates) {
+      signal?.throwIfAborted();
+      onProgress?.("books", candidates.length, preview.candidates.length);
       if (candidate.files.every(file => done.has(file))) {
         candidates.push({ ...candidate, ready: false, duplicate: undefined, decisionToken: undefined });
         continue;
