@@ -551,7 +551,7 @@ export type ABSBookMetadata = z.infer<typeof absBookMetadataSchema>;
 export const absLibraryItemsResponseSchema = z
   .object({
     results: z.array(absLibraryItemSchema),
-    total: z.number(),
+    total: z.number().optional(),
     limit: z.number(),
     page: z.number(),
   })
