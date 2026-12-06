@@ -31,6 +31,68 @@ function client(routes: Record<string, Response | Error | (() => Response)>) {
 
 const ENCODE_PATH = '/api/tools/item/book-1/encode-m4b';
 
+describe('ABSClient.getLibraryItems', () => {
+  it('continues when ABS omits the total on a full page, even if it reached the previous total', async () => {
+    const first = Array.from({ length: 100 }, (_, index) => ({
+      id: `book-${index}`,
+      media: { metadata: {} },
+    }));
+    const second = first.map((item) => ({ ...item, id: `more-${item.id}` }));
+    const last = [{ id: 'last-book', media: { metadata: {} } }];
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ results: first, limit: 100, page: 0, total: 200 }))
+      .mockResolvedValueOnce(jsonResponse({ results: second, limit: 100, page: 1 }))
+      .mockResolvedValueOnce(jsonResponse({ results: last, limit: 100, page: 2, total: 201 }));
+    const abs = new ABSClient('http://abs.local', 'token', { fetchImpl });
+
+    expect(await abs.getLibraryItems('library')).toEqual([...first, ...second, ...last]);
+    expect(fetchImpl.mock.calls.map(([url]) => new URL(String(url)).search)).toEqual([
+      '?limit=100&page=0', '?limit=100&page=1', '?limit=100&page=2',
+    ]);
+  });
+
+  it('reads through an empty page when the server never gives a total', async () => {
+    const items = [{ id: 'book-1', media: { metadata: {} } }];
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ results: items, limit: 100, page: 0 }))
+      .mockResolvedValueOnce(jsonResponse({ results: [], limit: 100, page: 1 }));
+    const abs = new ABSClient('http://abs.local', 'token', { fetchImpl });
+
+    expect(await abs.getLibraryItems('library')).toEqual(items);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('fails when the response repeats an earlier page number', async () => {
+    const items = Array.from({ length: 100 }, (_, index) => ({
+      id: `book-${index}`,
+      media: { metadata: {} },
+    }));
+    const firstPage = { results: items, limit: 100, page: 0, total: 100 };
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(firstPage))
+      .mockResolvedValueOnce(jsonResponse(firstPage));
+    const abs = new ABSClient('http://abs.local', 'token', { fetchImpl });
+
+    await expect(abs.getLibraryItems('library')).rejects.toMatchObject({
+      code: 'VALIDATION',
+      detail: { requestedPage: 1, returnedPage: 0 },
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('still rejects malformed library items on pages without a total', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse({
+      results: [{ id: 'broken' }], limit: 100, page: 0,
+    }));
+    const abs = new ABSClient('http://abs.local', 'token', { fetchImpl });
+
+    await expect(abs.getLibraryItems('library')).rejects.toMatchObject({
+      code: 'VALIDATION',
+      detail: { issues: [expect.objectContaining({ path: ['results', 0, 'media'] })] },
+    });
+  });
+});
+
 describe('ABSClient.getServerVersion', () => {
   it('reads serverVersion from /status', async () => {
     const { abs } = client({ '/status': jsonResponse({ isInit: true, serverVersion: '2.17.4' }) });

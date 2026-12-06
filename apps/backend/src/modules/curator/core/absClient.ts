@@ -7,8 +7,7 @@
  *    instead of hanging (B2).
  *  - 401/403 → ABSAuthError, surfaced clearly and NEVER retried blindly (B1).
  *  - All JSON is Zod-validated; validation failure is a typed ValidationError.
- *  - getLibraryItems fetches every page; the loop terminates on a short/empty
- *    page and is guarded against a mis-reported `total` (B3, B5).
+ *  - getLibraryItems fetches every page, even when ABS omits the item count.
  *  - No promise is left unhandled; every await is inside try/catch mapping to a
  *    typed AppError (D1–D3).
  */
@@ -87,23 +86,27 @@ export class ABSClient {
   /** Fetch ALL pages of items for a library (adversarial B3). */
   async getLibraryItems(libraryId: string): Promise<ABSLibraryItem[]> {
     const items: ABSLibraryItem[] = [];
-    let page = 0;
-    let total = Number.POSITIVE_INFINITY;
-    // Hard ceiling guards against a mis-reported `total` causing an infinite loop.
     const maxPages = 100_000;
 
-    while (items.length < total && page < maxPages) {
+    for (let page = 0; page < maxPages; page += 1) {
       const path = `/api/libraries/${encodeURIComponent(libraryId)}/items?limit=${PAGE_LIMIT}&page=${page}`;
       const data = await this.request('GET', path, absLibraryItemsResponseSchema);
-      total = data.total;
+      if (data.page !== page) {
+        throw new ValidationError('Audiobookshelf returned an unexpected library item page', {
+          libraryId, requestedPage: page, returnedPage: data.page,
+        });
+      }
       items.push(...data.results);
 
-      if (data.results.length === 0) break; // nothing more (also covers empty library, B5)
-      page += 1;
+      // A full page can have a successor even when its reported total is stale.
+      if (data.results.length === 0
+        || (data.results.length < PAGE_LIMIT && data.total !== undefined && items.length >= data.total)) {
+        this.logger.debug('Fetched library items', { libraryId, count: items.length, total: data.total });
+        return items;
+      }
     }
 
-    this.logger.debug('Fetched library items', { libraryId, count: items.length, total });
-    return items;
+    throw new ValidationError('Audiobookshelf library item pagination exceeded the page limit', { libraryId, maxPages });
   }
 
   /**
