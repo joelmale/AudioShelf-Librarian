@@ -80,6 +80,21 @@
   background: var(--v2-surface-2);
 }
 .intake-notice svg { vertical-align: middle; margin-right: 6px; }
+.intake-activity::before {
+  content: "";
+  display: inline-block;
+  box-sizing: border-box;
+  width: .9em;
+  height: .9em;
+  margin-inline-end: .55em;
+  vertical-align: -.05em;
+  border: .13em solid currentColor;
+  border-inline-end-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .intake-activity::before { animation: v2spin .8s linear infinite; }
+}
 .intake-results { margin-top: 22px; }
 .intake-results li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--v2-line); }
 .intake-policy form, .intake-policy label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
