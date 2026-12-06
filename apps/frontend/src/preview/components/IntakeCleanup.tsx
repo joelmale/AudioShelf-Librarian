@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { errorMessage } from "@audioshelf/shared";
 import { ArrowLeft, RefreshCw } from "lucide-react";
+import { requestIntakePreview } from "./intakePreviewRequest.js";
 
 interface CleanupPreview {
   title: string;
@@ -23,6 +24,15 @@ interface ArchiveItem {
 }
 
 const archiveUrl = "/api/librarian/inbox/archive";
+const checkingCleanup = "Checking the inbox source and library copies…";
+
+function requestCleanupPreview(url: string, signal: AbortSignal, onProgress: (status: string) => void) {
+  return requestIntakePreview<CleanupPreview>(url, signal, "cleanup preview", progress => {
+    if (!signal.aborted && progress.phase === "audio") {
+      onProgress("Checked " + progress.processed.toLocaleString() + " of " + progress.total.toLocaleString() + " audio files…");
+    }
+  });
+}
 
 export async function intakeRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
@@ -44,6 +54,7 @@ export function IntakeCleanup({ url, onBack, onArchived }: {
 }) {
   const [preview, setPreview] = useState<CleanupPreview | null>(null);
   const [busy, setBusy] = useState(true);
+  const [status, setStatus] = useState(checkingCleanup);
   const [error, setError] = useState("");
   const operation = useRef<AbortController | null>(null);
 
@@ -52,6 +63,7 @@ export function IntakeCleanup({ url, onBack, onArchived }: {
     const current = new AbortController();
     operation.current = current;
     setBusy(true);
+    setStatus(checkingCleanup);
     setError("");
     try {
       if (token) {
@@ -63,7 +75,7 @@ export function IntakeCleanup({ url, onBack, onArchived }: {
         });
         if (!current.signal.aborted) onArchived(archived.title);
       } else {
-        const data = await intakeRequest<CleanupPreview>(url, { signal: current.signal });
+        const data = await requestCleanupPreview(url, current.signal, setStatus);
         if (!current.signal.aborted) setPreview(data);
       }
     } catch (cause) {
@@ -83,7 +95,8 @@ export function IntakeCleanup({ url, onBack, onArchived }: {
     const current = new AbortController();
     operation.current = current;
     setBusy(true);
-    void intakeRequest<CleanupPreview>(url, { signal: current.signal }).then(
+    setStatus(checkingCleanup);
+    void requestCleanupPreview(url, current.signal, setStatus).then(
       data => { if (!current.signal.aborted) setPreview(data); },
       cause => { if (!current.signal.aborted) setError(errorMessage(cause)); },
     ).finally(() => {
@@ -101,7 +114,7 @@ export function IntakeCleanup({ url, onBack, onArchived }: {
       <div><h2 id="intake-cleanup-heading">Cleanup preview</h2>{preview && <p>{preview.title}</p>}</div>
       <button type="button" className="v2-button-secondary" disabled={busy} onClick={() => void perform()}><RefreshCw size={15} /> Recheck cleanup</button>
     </header>
-    {busy && <p role="status" className="intake-notice intake-activity">Checking the inbox source and library copies…</p>}
+    {busy && <p role="status" className="intake-notice intake-activity">{status}</p>}
     {error && <p role="alert" className="intake-notice intake-notice-warning">{error}</p>}
     {preview && <div className="intake-cleanup-grid">
       <section className="intake-cleanup-card">

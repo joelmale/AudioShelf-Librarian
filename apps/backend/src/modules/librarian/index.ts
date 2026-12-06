@@ -1,5 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { rateLimit } from "express-rate-limit";
+import { sendIntakePreview } from "./previewResponse.js";
 import type { WsRouter } from "../../websocket/index.js";
 import type { Config } from "@audioshelf/shared";
 import { errorCode, errorMessage } from "@audioshelf/shared";
@@ -314,9 +315,12 @@ export function createLibrarianRouter(
   });
   const archiveBusy = () => archiveActive || undoActive || activeScan.isRunning || collectionReview.busy
     || ingestRunner.busy || Boolean(pendingCommits || inboxOperations) || torrentMonitor.busy;
+  const archiveProblem = (error: unknown) => error instanceof CollectionConflict
+    ? { status: 409, message: error.message }
+    : { status: 422, message: "Could not access the inbox source or archive. Check the configured paths and permissions." };
   const archiveError = (res: Response, error: unknown) => {
-    if (error instanceof CollectionConflict) res.status(409).json({ error: error.message });
-    else res.status(422).json({ error: "Could not access the inbox source or archive. Check the configured paths and permissions." });
+    const { status, message } = archiveProblem(error);
+    res.status(status).json({ error: message });
   };
 
   router.get("/inbox/archive", requireRole("librarian"), async (_req, res) => {
@@ -335,14 +339,15 @@ export function createLibrarianRouter(
   router.get("/collections/:id/cleanup", requireRole("librarian"), async (req, res) => {
     const item = collectionParent(String(req.params.id));
     if (!item) { res.status(404).json({ error: "Collection not found." }); return; }
-    try {
-      const preview = await inboxArchive.preview(item.action.source_path, item.action.book.title);
+    await sendIntakePreview(req, res, { phase: "inventory" }, async (signal, update) => {
+      const preview = await inboxArchive.preview(item.action.source_path, item.action.book.title, signal,
+        (processed, total) => update({ phase: "audio", processed, total }));
       if (archiveBusy()) {
         preview.blockers.push("Wait for current intake operations to finish, then recheck.");
         preview.token = undefined;
       }
-      res.json({ data: preview });
-    } catch (error) { archiveError(res, error); }
+      return preview;
+    }, archiveProblem);
   });
 
   router.post("/collections/:id/cleanup", requireRole("librarian"), async (req, res) => {
@@ -468,46 +473,13 @@ export function createLibrarianRouter(
   router.get("/collections/:id", requireRole("librarian"), async (req, res) => {
     const item = collectionParent(String(req.params.id));
     if (!item) { res.status(404).json({ error: "No collection is waiting for review" }); return; }
-    const controller = new AbortController();
-    let heartbeat: ReturnType<typeof setInterval> | undefined;
-    const abort = () => {
-      clearInterval(heartbeat);
-      controller.abort();
-    };
-    res.once("close", abort);
-    const mediaType = "application/x-ndjson";
-    const streamed = req.get("accept") === mediaType;
-    let progress: { phase: "library" | "inventory" | "audio" | "books"; processed?: number; total?: number } = { phase: "library" };
-    const write = (event: object) => res.write(JSON.stringify(event) + "\n");
-    const report = () => {
-      if (!controller.signal.aborted && !res.writableNeedDrain) write({ progress });
-    };
-    res.vary("Accept");
-    try {
-      if (streamed) {
-        res.set({ "Content-Type": mediaType, "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" });
-        report();
-        heartbeat = setInterval(report, 5_000);
-      }
-
+    await sendIntakePreview(req, res, { phase: "library" }, async (signal, update) => {
       const libraryAvailable = !collectionReview.busy && await refreshCollectionCache();
-      progress = { phase: "inventory" };
-      const preview = await collectionReview.preview(item.action.source_path, controller.signal, libraryAvailable,
-        streamed ? (phase, processed, total) => { progress = { phase, processed, total }; } : undefined);
-      if (controller.signal.aborted) return;
-      const result = { data: { ...preview, title: item.action.book.title } };
-      if (streamed) res.end(JSON.stringify(result) + "\n");
-      else res.json(result);
-    } catch (err) {
-      if (!controller.signal.aborted) {
-        const result = { error: errorMessage(err) };
-        if (streamed) res.end(JSON.stringify(result) + "\n");
-        else res.status(err instanceof PathSecurityError ? 400 : 422).json(result);
-      }
-    } finally {
-      clearInterval(heartbeat);
-      res.off("close", abort);
-    }
+      update({ phase: "inventory" });
+      const preview = await collectionReview.preview(item.action.source_path, signal, libraryAvailable,
+        (phase, processed, total) => update({ phase, processed, total }));
+      return { ...preview, title: item.action.book.title };
+    }, error => ({ status: error instanceof PathSecurityError ? 400 : 422, message: errorMessage(error) }));
   });
 
   router.post("/collections/:id", requireRole("librarian"), async (req, res) => {

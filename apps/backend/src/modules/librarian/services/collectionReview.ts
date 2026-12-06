@@ -294,8 +294,9 @@ export class CollectionReview {
     }
   }
 
-  async cleanupCoverage(source: string) {
-    const preview = await analyzeCollection(source);
+  async cleanupCoverage(source: string, signal?: AbortSignal, onAudioProgress?: (processed: number, total: number) => void) {
+    const preview = await analyzeCollection(source, { signal, onAudioProgress });
+    signal?.throwIfAborted();
     const { record } = await this.reconcile(source, preview);
     const imported = record.groups.filter(group => group.state === "imported");
     const duplicates = record.duplicates ?? [];
@@ -307,6 +308,7 @@ export class CollectionReview {
     }
     const library = await fs.realpath(this.deps.library()).catch(() => undefined);
     for (const group of imported) {
+      signal?.throwIfAborted();
       const item = group.itemId ? this.deps.store.getItem(group.itemId) : undefined;
       const target = library && item?.state === "complete"
         ? await assertContained(item.action.target_path, library, { mustExist: true }).catch(() => undefined) : undefined;
@@ -317,6 +319,7 @@ export class CollectionReview {
       }
     }
     for (const duplicate of duplicates) {
+      signal?.throwIfAborted();
       const identity = await this.duplicateTargetIdentity(source, duplicate.files, duplicate.target);
       if (!identity || identity !== duplicate.targetIdentity) {
         blockers.push(`Could not verify the retained library copy of “${duplicate.title}”. Reopen its decision and check the match.`);
