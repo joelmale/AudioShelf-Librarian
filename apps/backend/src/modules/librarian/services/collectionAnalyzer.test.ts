@@ -12,6 +12,8 @@ type Tags = {
   title?: string;
   album?: string;
   artist?: string;
+  albumartist?: string;
+  composer?: string[];
   track?: { no: number; of?: number };
 };
 
@@ -162,6 +164,41 @@ describe("collection analyzer", () => {
     expect(preview.candidates).toMatchObject([{ title: "Great Novel", files: ["Novel_1.mp3", "Novel_2.mp3"] }]);
     expect(preview.unassigned).toEqual(["01.mp3", "02.mp3", "03.mp3", "A-copy-1.mp3", "A-copy-2.mp3", "Other Title A.mp3", "Other Title B.mp3"]);
   });
+
+  it("recognizes a complete audiobook when numbered album artists divide a continuous track sequence", async () => {
+    const folder = "The Collected Case/";
+    const tracks = [];
+    for (const [index, section] of [[6, 3], [1, 1], [4, 2], [2, 1], [5, 3], [3, 2]]) {
+      const number = String(index).padStart(3, "0");
+      const file = folder + number + " - Example Author - The Case.mp3";
+      write(file, { album: "The Case", title: "The Case " + number + "-006",
+        artist: "Example Author", albumartist: "Example Author " + section, track: { no: index }, composer: ["Example Narrator"] });
+      tracks.push(file);
+    }
+    const result = await analyzeCollection(root);
+    expect(result.candidates).toMatchObject([{
+      title: "The Case", author: "Example Author", narrator: "Example Narrator",
+      files: tracks.sort(), requiresAllTracks: true, autoImportEligible: false,
+    }]);
+    expect(result.unassigned).toEqual([]);
+  });
+
+  it.each(["gap", "duplicate", "narrator", "total", "filename"])(
+    "does not certify a continuous recording with conflicting %s evidence", async conflict => {
+      for (let i = 1; i <= 4; i += 1) {
+        if (conflict === "gap" && i === 3) continue;
+        const track = conflict === "duplicate" && i === 3 ? 2 : i;
+        const number = String(track).padStart(conflict === "duplicate" && i === 3 ? 2 : 3, "0");
+        const total = conflict === "total" && i === 3 ? 8 : 4;
+        const name = conflict === "filename" && i === 3 ? "The Adaptation" : "The Case";
+        write("Pack/" + number + " - Example Author - " + name + ".mp3", {
+          album: "The Case", title: "The Case " + number + "-" + total,
+          artist: "Example Author", albumartist: "Example Author " + (i < 3 ? 1 : 2),
+          track: { no: track }, composer: [conflict === "narrator" && i > 2 ? "Second Narrator" : "Narrator"],
+        });
+      }
+      expect((await analyzeCollection(root)).candidates.some(book => book.requiresAllTracks)).toBe(false);
+    });
 
   it("keeps explicit book parts together and distinguishes a recording from its edition", async () => {
     const paths = ["Novel Part 2 of 2.m4b", "Novel Part 1 of 2.m4b"].map(file => write(file));

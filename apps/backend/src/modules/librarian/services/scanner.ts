@@ -169,7 +169,9 @@ export class MetadataScanner {
     if ((options.inboxEntry || options.protectCollection) && stat.isDirectory() && audioFiles.length > 1) {
       if (hasCollectionLayout(audioFiles, targetPath)) throw new Error(COLLECTION_REVIEW_REASON);
       const preview = await analyzeCollection(path.resolve(targetPath));
-      if (preview.mixedTrackAlbums || preview.candidates.length > 1) throw new Error(COLLECTION_REVIEW_REASON);
+      if (preview.mixedTrackAlbums || preview.candidates.length > 1 || preview.candidates.some(book => book.requiresAllTracks)) {
+        throw new Error(COLLECTION_REVIEW_REASON);
+      }
     }
     const coverFile = await this.findCoverImage(targetPath, isFile ? siblings : undefined);
 

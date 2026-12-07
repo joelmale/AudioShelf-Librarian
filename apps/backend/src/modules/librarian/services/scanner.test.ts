@@ -61,6 +61,21 @@ describe('MetadataScanner', () => {
     });
   });
 
+  it('keeps a joined recording with numbered album artists in collection review', async () => {
+    const source = path.join(inbox, 'Numbered Book');
+    for (const track of [1, 2]) {
+      writeFixture(source, '00' + track + ' - Author - Numbered Book.mp3', JSON.stringify({
+        album: 'Numbered Book', artist: 'Author', albumartist: 'Author ' + track,
+        title: 'Numbered Book ' + track + '-2', track: { no: track },
+      }));
+    }
+    vi.mocked(parseBlob).mockImplementation(async blob => ({
+      common: JSON.parse(Buffer.from(await blob.arrayBuffer()).toString('utf8')),
+      format: { duration: 10 },
+    }) as IAudioMetadata);
+    await expect(scanner.scanTarget(source, { inboxEntry: true })).rejects.toThrow(/dedicated book folder/);
+  });
+
   it('should parse metadata from path fallback correctly', async () => {
     // The directory name "Andy Weir - Project Hail Mary (2021) {Ray Porter}"
     // Parent dir: "SciFi"

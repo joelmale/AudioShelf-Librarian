@@ -8,7 +8,7 @@ import { CollectionReviewPanel } from "./CollectionReviewPanel.js";
 
 const alpha = { id: "a", title: "Alpha", author: "Example", files: ["Alpha/01.mp3", "Alpha/02.mp3"], extras: [], evidence: ["Album and folder agree"] };
 const beta = { id: "b", title: "Beta", author: "Example", files: ["Beta/01.m4b"], extras: [], evidence: [] };
-const preview: { fingerprint: string; candidates: Array<typeof alpha & { ready?: boolean; duplicate?: string }>; unassigned: string[]; extras: string[]; warnings: string[]; progress: Array<{ id: string; title: string; author: string; files: string[]; state: string; message?: string }>; counts: { imported: number; held: number; failed: number; remaining: number } } = {
+const preview: { fingerprint: string; candidates: Array<typeof alpha & { ready?: boolean; duplicate?: string; requiresAllTracks?: boolean }>; unassigned: string[]; extras: string[]; warnings: string[]; progress: Array<{ id: string; title: string; author: string; files: string[]; state: string; message?: string }>; counts: { imported: number; held: number; failed: number; remaining: number } } = {
   fingerprint: "revision-1",
   candidates: [alpha, beta],
   unassigned: ["Extras/untagged.mp3"],
@@ -116,6 +116,21 @@ describe("Collection review", () => {
     expect(recovery?.open).toBe(false);
     expect(recovery?.textContent).toContain("@eaDir");
     expect(button("Archive history").disabled).toBe(false);
+  });
+
+  it("shows the verified recording as blocked when some tracks were previously imported", async () => {
+    const next = { ...preview, candidates: [{ ...alpha, requiresAllTracks: true }, beta] };
+    const fetchMock = await openReview({
+      ...next,
+      progress: [{ ...alpha, files: [alpha.files[0]], state: "imported" }],
+    });
+    expect(document.body.textContent).toContain("Alpha · 1 of 2 tracks already assigned");
+    expect([...document.querySelectorAll("legend")].map(legend => legend.textContent)).toEqual(["Beta"]);
+    fetchMock.mockResolvedValueOnce(response(next));
+    await click(button("Refresh preview"));
+    expect(group("Alpha").textContent).toContain("Select for import");
+    expect(group("Beta").textContent).toContain("Select for import");
+    expect(document.body.textContent).not.toContain("tracks already assigned");
   });
 
   it("moves selected tracks and sends only the explicitly approved group", async () => {
