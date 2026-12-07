@@ -60,6 +60,16 @@ function proposedCandidate<T extends CollectionCandidate>(preview: { candidates:
   return preview.candidates.find(entry => JSON.stringify(entry.files) === JSON.stringify(group.files));
 }
 
+function requiredTrackSets(preview: CollectionPreview) {
+  const byFile = new Map<string, { title: string; files: string[]; order: string }>();
+  for (const candidate of preview.candidates) {
+    if (!candidate.requiresAllTracks) continue;
+    const set = { title: candidate.title, files: candidate.files, order: JSON.stringify(candidate.files) };
+    for (const file of set.files) byFile.set(file, set);
+  }
+  return byFile;
+}
+
 function groupFingerprint(preview: CollectionPreview, group: CollectionGroup): string | undefined {
   const listed = new Map(preview.files.map(file => [file.path, file]));
   const files = [...group.files, ...(proposedCandidate(preview, group)?.extras ?? [])].map(file => listed.get(file));
@@ -186,7 +196,14 @@ export class CollectionReview {
     const record = this.record(source);
     const expired: ApprovedGroup[] = [];
     const current: ApprovedGroup[] = [];
+    const trackSets = requiredTrackSets(preview);
     for (const group of record.groups) {
+      const recording = trackSets.get(group.files[0]);
+      // An undone fragment should release its tracks so the full recording can be approved.
+      if (recording && group.files.length < recording.files.length
+        && group.files.every(file => trackSets.get(file) === recording)
+        && group.itemId && this.deps.store.getItem(group.itemId)?.state === "discarded"
+        && !await this.wasPublished(source, group)) continue;
       if (group.state === "imported" || groupFingerprint(preview, group) === group.fingerprint) {
         current.push(group);
         continue;
@@ -272,6 +289,7 @@ export class CollectionReview {
       const { record } = await this.reconcile(source, preview);
       const decisionsById = new Map((record.duplicates ?? []).map(item => [item.id, item]));
       for (const { id, outcome, token } of decisions) {
+        if (outcome === "later" && decisionsById.delete(id)) continue;
         const candidate = preview.candidates.find(group => group.id === id);
         if (!candidate || record.groups.some(group => group.files.some(file => candidate.files.includes(file)))) {
           throw new CollectionConflict("A book is no longer available for a duplicate decision.");
@@ -300,8 +318,16 @@ export class CollectionReview {
     const { record } = await this.reconcile(source, preview);
     const imported = record.groups.filter(group => group.state === "imported");
     const duplicates = record.duplicates ?? [];
-    const covered = new Set([...imported, ...duplicates].flatMap(group => group.files));
+    const resolved = [...imported, ...duplicates];
+    const covered = new Set(resolved.flatMap(group => group.files));
+    const resolvedOrders = new Set(resolved.map(group => JSON.stringify(group.files)));
     const blockers: string[] = [];
+    for (const candidate of preview.candidates) {
+      if (candidate.requiresAllTracks && candidate.files.some(file => covered.has(file))
+        && !resolvedOrders.has(JSON.stringify(candidate.files))) {
+        blockers.push("Resolve the full recording of “" + candidate.title + "” before archiving this folder.");
+      }
+    }
     if (preview.incompleteInventory || record.groups.some(group => group.state !== "imported")
       || !covered.size || preview.files.some(file => AUDIO_EXTENSIONS.has(path.extname(file.path).toLowerCase()) && !covered.has(file.path))) {
       blockers.push("Resolve all remaining audio and finish pending imports before archiving this folder.");
@@ -344,13 +370,17 @@ export class CollectionReview {
     signal?.throwIfAborted();
     const { record, expired } = await this.reconcile(source, preview);
     const duplicates = record.duplicates ?? [];
-    const done = new Set([...record.groups.filter(group => group.state === "imported"), ...duplicates].flatMap(group => group.files));
+    const resolved = [...record.groups.filter(group => group.state === "imported"), ...duplicates];
+    const done = new Set(resolved.flatMap(group => group.files));
+    const resolvedOrders = new Set(resolved.map(group => JSON.stringify(group.files)));
+    const isResolved = (candidate: CollectionCandidate) => candidate.files.every(file => done.has(file))
+      && (!candidate.requiresAllTracks || resolvedOrders.has(JSON.stringify(candidate.files)));
     const reserved = new Set([...record.groups, ...duplicates].flatMap(group => group.files));
     const candidates = [];
     for (const candidate of preview.candidates) {
       signal?.throwIfAborted();
       onProgress?.("books", candidates.length, preview.candidates.length);
-      if (candidate.files.every(file => done.has(file))) {
+      if (isResolved(candidate) || (candidate.requiresAllTracks && candidate.files.some(file => reserved.has(file)))) {
         candidates.push({ ...candidate, ready: false, duplicate: undefined, decisionToken: undefined });
         continue;
       }
@@ -368,7 +398,7 @@ export class CollectionReview {
       resolved: duplicates.length,
       held: record.groups.filter(group => group.state === "held").length,
       failed: record.groups.filter(group => group.state === "failed").length,
-      remaining: preview.candidates.filter(group => group.files.some(file => !done.has(file))).length,
+      remaining: preview.candidates.filter(candidate => !isResolved(candidate)).length,
       unassigned: preview.unassigned.filter(file => !done.has(file)).length,
       incomplete: preview.incompleteInventory,
     };
@@ -424,7 +454,15 @@ export class CollectionReview {
       const audio = new Set(preview.files.filter(file => AUDIO_EXTENSIONS.has(path.extname(file.path).toLowerCase())).map(file => file.path));
       const resolved = new Set((record.duplicates ?? []).flatMap(group => group.files));
       const selected = new Set<string>();
+      const trackSets = requiredTrackSets(preview);
       const approved = groups.map(group => {
+        const orderedFiles = JSON.stringify(group.files);
+        for (const file of group.files) {
+          const recording = trackSets.get(file);
+          if (recording && recording.order !== orderedFiles) {
+            throw new CollectionConflict(`Keep all tracks for “${recording.title}” together in the detected order. Refresh the preview if needed.`);
+          }
+        }
         for (const file of group.files) {
           if (!audio.has(file) || selected.has(file) || resolved.has(file)) throw new CollectionConflict("Each selected audio file must belong to exactly one unresolved book");
           selected.add(file);

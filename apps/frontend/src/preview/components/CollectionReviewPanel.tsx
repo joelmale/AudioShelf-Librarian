@@ -29,6 +29,7 @@ interface Candidate extends BookGroup {
   duplicateSource?: "Audiobookshelf" | "Library folder";
   ready?: boolean;
   autoImportEligible?: boolean;
+  requiresAllTracks?: boolean;
 }
 
 interface ImportProgress extends BookGroup {
@@ -91,7 +92,7 @@ function availableDrafts(preview: CollectionPreview): Draft[] {
   const reserved = reservedFiles(preview);
   return preview.candidates.flatMap((candidate) => {
     const files = candidate.files.filter((file) => !reserved.has(file));
-    if (!files.length) return [];
+    if (!files.length || (candidate.requiresAllTracks && files.length !== candidate.files.length)) return [];
     const suggestion = files.length === candidate.files.length ? candidate : undefined;
     return [{ id: candidate.id, title: candidate.title, author: candidate.author, files, suggestion, approved: false }];
   });
@@ -106,16 +107,16 @@ function TrackList({ title, files, selected, onToggle }: {
   title: string;
   files: string[];
   selected: ReadonlySet<string>;
-  onToggle: (files: string[], checked: boolean) => void;
+  onToggle?: (files: string[], checked: boolean) => void;
 }) {
   if (!files.length) return null;
   const allSelected = files.every((file) => selected.has(file));
   return <details>
     <summary>{title} ({files.length})</summary>
-    {files.length > 1 && <button type="button" className="v2-button-secondary" onClick={() => onToggle(files, !allSelected)}>{allSelected ? "Clear file selection" : "Select all files"}</button>}
+    {onToggle && files.length > 1 && <button type="button" className="v2-button-secondary" onClick={() => onToggle(files, !allSelected)}>{allSelected ? "Clear file selection" : "Select all files"}</button>}
     <ul>
       {files.map((file) => <li key={file} style={{ overflowWrap: "anywhere" }}>
-        <label><input type="checkbox" checked={selected.has(file)} onChange={(event) => onToggle([file], event.target.checked)} /> {file}</label>
+        {onToggle ? <label><input type="checkbox" checked={selected.has(file)} onChange={(event) => onToggle([file], event.target.checked)} /> {file}</label> : file}
       </li>)}
     </ul>
   </details>;
@@ -153,7 +154,12 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
   }] : []);
   const confirmed = preview.resolvedDuplicates ?? [];
   const readyCount = drafts.filter(readyForSelection).length;
-  const reviewCount = drafts.length - readyCount + preview.progress.filter(group => group.state !== "imported").length;
+  const reserved = reservedFiles(preview);
+  const savedOrders = new Set([...preview.progress, ...confirmed].map(group => JSON.stringify(group.files)));
+  const partialRecordings = preview.candidates.filter(candidate => candidate.requiresAllTracks
+    && candidate.files.some(file => reserved.has(file)) && !savedOrders.has(JSON.stringify(candidate.files)));
+  const reviewCount = drafts.length - readyCount + partialRecordings.length
+    + preview.progress.filter(group => group.state !== "imported").length;
 
   function updateDraft(id: string, update: Partial<Pick<Draft, "title" | "author" | "approved">>) {
     const editsMetadata = update.title !== undefined || update.author !== undefined;
@@ -199,10 +205,12 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
     setPreview(next);
     if (keepEdits && next.fingerprint === preview.fingerprint) {
       const reserved = reservedFiles(next);
-      const released = availableDrafts(next).filter(draft => confirmed.some(group => group.id === draft.id));
+      const previousReserved = reservedFiles(preview);
+      const released = availableDrafts(next).filter(draft => confirmed.some(group => group.id === draft.id)
+        || (draft.suggestion?.requiresAllTracks && draft.files.some(file => previousReserved.has(file))));
       setDrafts((current) => [...current.flatMap((draft) => {
         const files = draft.files.filter((file) => !reserved.has(file));
-        if (!files.length) return [];
+        if (!files.length || (draft.suggestion?.requiresAllTracks && files.length !== draft.files.length)) return [];
         const fresh = next.candidates.find(candidate => candidate.id === draft.id
           && candidate.files.length === files.length && candidate.files.every((file, index) => file === files[index]));
         const approved = keepImportSelection && draft.approved && (!fresh?.duplicate || Boolean(draft.importEdition));
@@ -340,6 +348,13 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
     {error && <p className="intake-notice intake-notice-warning" role="alert">{error}{refreshRequired && " Refresh the preview to continue."}</p>}
     {notice && <p className="intake-notice" role="status">{notice}</p>}
     {preview.libraryAvailable === false && <p className="intake-notice intake-notice-warning"><CircleAlert size={17} /> Audiobookshelf is unavailable. Automatic selection is paused until the library check succeeds.</p>}
+    {partialRecordings.length > 0 && <div className="intake-notice intake-notice-warning" role="status">
+      <strong>Some tracks already belong to a saved book</strong>
+      <ul>{partialRecordings.map(recording => <li key={recording.id}>
+        {recording.title} · {recording.files.filter(file => reserved.has(file)).length} of {recording.files.length} tracks already assigned
+      </li>)}</ul>
+      <p>Review the earlier import or duplicate decision before importing the full recording.</p>
+    </div>}
     {preview.warnings.length > 0 && <details className="intake-disclosure"><summary>Scanner notes ({preview.warnings.length})</summary>
       <ul>{preview.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul>
     </details>}
@@ -419,7 +434,8 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
                   <label>Author <input className="glass-input" value={draft.author} onChange={(event) => updateDraft(draft.id, { author: event.target.value })} /></label>
                 </div>
                 {!!draft.suggestion?.evidence.length && <ul>{draft.suggestion.evidence.map((entry, evidenceIndex) => <li key={evidenceIndex}>{entry}</li>)}</ul>}
-                <TrackList title="Audio files" files={draft.files} selected={selectedFiles} onToggle={toggleFiles} />
+                <TrackList title="Audio files" files={draft.files} selected={selectedFiles}
+                  onToggle={draft.suggestion?.requiresAllTracks ? undefined : toggleFiles} />
                 {!!draft.suggestion?.extras.length && <details className="intake-disclosure">
                   <summary>Book extras ({draft.suggestion.extras.length})</summary>
                   <ul>{draft.suggestion.extras.map((entry) => <li key={entry}>{entry}</li>)}</ul>
@@ -436,7 +452,8 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
             <select className="glass-input" value={destination} onChange={(event) => setDestination(event.target.value)}>
               <option value="new">New book</option>
               <option value="unassigned">Unassigned audio</option>
-              {drafts.map((draft) => <option key={draft.id} value={draft.id}>{draft.title || "Untitled book"}</option>)}
+              {drafts.filter(draft => !draft.suggestion?.requiresAllTracks)
+                .map((draft) => <option key={draft.id} value={draft.id}>{draft.title || "Untitled book"}</option>)}
             </select>
           </label>
           <button type="button" className="v2-button-secondary" onClick={reassign}>Move selected files ({selectedFiles.size})</button>

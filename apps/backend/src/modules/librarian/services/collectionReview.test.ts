@@ -28,6 +28,23 @@ async function fixture(relative: string, contents = "audio"): Promise<void> {
   await fs.writeFile(target, contents);
 }
 
+async function numberedTrackFixture() {
+  const files = [];
+  for (let i = 1; i <= 4; i += 1) {
+    const filename = "Numbered/00" + i + " - Author - Numbered Book.mp3";
+    files.push(filename);
+    await fixture(filename, JSON.stringify({ album: "Numbered Book", artist: "Author",
+      albumartist: "Author " + (i <= 2 ? 1 : 2), title: "Numbered Book " + i + "-4", track: { no: i } }));
+  }
+  let recognizeSections = false;
+  vi.mocked(parseBlob).mockImplementation(async blob => {
+    const common = JSON.parse(new TextDecoder().decode(await blob.slice().arrayBuffer()));
+    if (!recognizeSections) delete common.artist;
+    return { common, format: { duration: 300, tagTypes: [], trackInfo: [] }, native: {}, quality: { warnings: [] } };
+  });
+  return { files, useNumberedAlbums: () => { recognizeSections = true; } };
+}
+
 function harness(execute = async (action: OrganizationAction) => {
   await fs.rename(action.source_path, action.target_path);
   action.success = true;
@@ -159,6 +176,63 @@ describe("collection import review", () => {
       target_path: expect.stringMatching(/First book \(Inbox edition [a-f0-9]+\)$/), action_type: "move",
     }));
     expect(await fs.readFile(path.join(target, "existing.mp3"), "utf8")).toBe("keep me");
+  });
+
+  it("holds a full recording while a legacy fragment is imported and releases the tracks after undo", async () => {
+    const { files, useNumberedAlbums } = await numberedTrackFixture();
+    const { review, executeAction } = harness();
+    const previous = await review.preview(source);
+    const fragment = { title: "Numbered Book", author: "Author 1", files: files.slice(0, 2) };
+    await review.approve(source, previous.fingerprint, [fragment]);
+    const oldItem = store.list().flatMap(job => job.items).find(item => item.action.book.title === fragment.title)!;
+    expect(oldItem.state).toBe("complete");
+
+    useNumberedAlbums();
+    const current = await review.preview(source);
+    const full = { title: fragment.title, author: "Author", files };
+    const tail = { ...full, files: files.slice(2) };
+    expect(current.candidates).toEqual(expect.arrayContaining([expect.objectContaining({ ...full, requiresAllTracks: true })]));
+    expect(current.fingerprint).not.toBe(previous.fingerprint);
+    await expect(review.approve(source, previous.fingerprint, [tail])).rejects.toThrow("Refresh");
+    await expect(review.approve(source, current.fingerprint, [tail])).rejects.toThrow("Keep all tracks");
+    await expect(review.approve(source, current.fingerprint, [{ ...full, files: [...files].reverse() }]))
+      .rejects.toThrow("detected order");
+    await expect(review.approve(source, current.fingerprint, [full])).rejects.toThrow("already belong to a saved book");
+    expect(executeAction).toHaveBeenCalledTimes(1);
+
+    await fs.rename(oldItem.action.target_path, path.join(sandbox, "undone copy"));
+    store.discardItemsBySourcePath(oldItem.action.source_path);
+    const restored = await review.preview(source);
+    expect(restored.progress).toEqual([]);
+    const imported = await review.approve(source, restored.fingerprint, [full]);
+    expect(imported.progress).toEqual([expect.objectContaining({ ...full, state: "imported" })]);
+    expect(executeAction).toHaveBeenCalledTimes(2);
+    expect((await fs.readdir(path.join(library, full.title))).filter(name => name.endsWith(".mp3")))
+      .toEqual(files.map((file, index) => "0000" + (index + 1) + " - " + path.basename(file)));
+  });
+
+  it("keeps legacy duplicate fragments in review and permits reopening them after regrouping", async () => {
+    const { files, useNumberedAlbums } = await numberedTrackFixture();
+    const target = path.join(library, "Retained fragment");
+    await fs.mkdir(target);
+    await fs.writeFile(path.join(target, "sample.mp3"), "retained audiobook audio");
+    const { review } = harness(undefined, { title: "Numbered Book", target });
+    await fs.rm(path.join(source, "First"), { recursive: true });
+    await fs.rm(path.join(source, "Second"), { recursive: true });
+    const previous = await review.preview(source);
+    const decisions = previous.candidates.map(candidate => ({
+      id: candidate.id, outcome: "keep" as const, token: candidate.decisionToken,
+    }));
+    expect((await review.decide(source, previous.fingerprint, decisions)).resolvedDuplicates).toHaveLength(2);
+    useNumberedAlbums();
+    const merged = await review.preview(source);
+    expect(merged.counts.remaining).toBe(1);
+    expect((await review.cleanupCoverage(source)).blockers).toEqual([
+      "Resolve the full recording of “Numbered Book” before archiving this folder.",
+    ]);
+    const reopened = await review.decide(source, merged.fingerprint, decisions.map(({ id }) => ({ id, outcome: "later" })));
+    expect(reopened.resolvedDuplicates).toEqual([]);
+    expect(reopened.candidates).toEqual([expect.objectContaining({ files, requiresAllTracks: true })]);
   });
 
   it("builds a read-only preview and imports only approved files in their chosen order", async () => {

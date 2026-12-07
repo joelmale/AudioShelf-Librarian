@@ -33,6 +33,7 @@ export interface CollectionCandidate {
   evidence: string[];
   reviewReason?: string;
   autoImportEligible: boolean;
+  requiresAllTracks?: true;
   duration?: number;
   narrator?: string;
   series?: string;
@@ -54,6 +55,7 @@ type AudioTags = {
   title?: string;
   album?: string;
   artist?: string;
+  trackArtist?: string;
   narrator?: string;
   track?: number;
   trackTotal?: number;
@@ -263,6 +265,7 @@ async function readTags(root: string, file: CollectionFile, signal?: AbortSignal
       title: tagText(common.title),
       album: tagText(common.album),
       artist: tagText(common.albumartist || common.artist),
+      trackArtist: tagText(common.artist),
       narrator: tagText(common.composer?.join(", ")),
       track: common.track?.no ?? undefined,
       trackTotal: common.track?.of ?? undefined,
@@ -370,8 +373,58 @@ function distinct<T>(values: readonly (T | undefined)[]): T[] {
 interface Group {
   files: AudioFile[];
   directory: string;
-  method: "folder" | "container" | "parts" | "discs" | "tags" | "single" | "recording";
+  method: "folder" | "container" | "parts" | "discs" | "tags" | "numberedTracks" | "single" | "recording";
   reviewReason?: string;
+}
+
+function numberedAlbumTrack(file: AudioFile) {
+  const { album, artist, trackArtist, title, track, trackTotal } = file.tags;
+  const named = /^(\d{1,3})\s+-\s+(.+?)\s+-\s+(.+)$/.exec(stem(file.path));
+  if (!meaningfulAlbum(album) || !trackArtist || !artist || !named) return;
+  const author = normalized(trackArtist);
+  const taggedArtist = normalized(artist);
+  const albumKey = recordingTitle(album);
+  const ordinal = Number(named[1]);
+  const section = taggedArtist.startsWith(author + " ") ? taggedArtist.slice(author.length + 1) : "";
+  if (!/^[1-9]\d{0,2}$/.test(section) || ordinal < 1 || ordinal !== track
+    || normalized(named[2]) !== author || recordingTitle(named[3]) !== albumKey) return;
+
+  const numberedTitle = title && /^(.+?)\s+(\d{1,3})[-/](\d{1,3})$/.exec(title);
+  if (numberedTitle && (recordingTitle(numberedTitle[1]) !== albumKey || Number(numberedTitle[2]) !== ordinal)) return;
+  const titleTotal = numberedTitle ? Number(numberedTitle[3]) : undefined;
+  if (trackTotal !== undefined && titleTotal !== undefined && trackTotal !== titleTotal) return;
+  const total = trackTotal ?? titleTotal;
+  if (total !== undefined && total < ordinal) return;
+  return {
+    file, ordinal, section: Number(section), total,
+    key: JSON.stringify([path.posix.dirname(file.path), path.posix.extname(file.path).toLowerCase(), albumKey, author]),
+  };
+}
+
+function numberedAlbumGroups(directory: string, tracks: AudioFile[]): Group[] {
+  const sequences = new Map<string, NonNullable<ReturnType<typeof numberedAlbumTrack>>[]>();
+  for (const file of tracks) {
+    const entry = numberedAlbumTrack(file);
+    if (!entry) continue;
+    const sequence = sequences.get(entry.key) ?? [];
+    sequence.push(entry);
+    sequences.set(entry.key, sequence);
+  }
+
+  const groups: Group[] = [];
+  for (const sequence of sequences.values()) {
+    const totals = distinct(sequence.map(entry => entry.total));
+    const narrators = distinct(sequence.map(({ file }) => file.tags.narrator && normalized(file.tags.narrator)));
+    if (totals.length !== 1 || totals[0] !== sequence.length || narrators.length > 1) continue;
+    sequence.sort((a, b) => trackOrder(a.file, b.file));
+    if (sequence.at(-1)!.section < 2 || sequence.some(({ ordinal, section }, index) => {
+      const previous = sequence[index - 1]?.section ?? 0;
+      return ordinal !== index + 1 || section < previous || section > previous + 1;
+    })) continue;
+
+    groups.push({ files: sequence.map(entry => entry.file), directory, method: "numberedTracks" });
+  }
+  return groups;
 }
 
 function groupsForDirectory(directory: string, files: AudioFile[], unassigned: string[]): Group[] {
@@ -411,7 +464,11 @@ function groupsForDirectory(directory: string, files: AudioFile[], unassigned: s
       groups.push({ files: [file], directory, method: "container" });
     }
   }
-  const tracks = remaining.filter(file => !isBookContainer(file.path));
+  const allTracks = remaining.filter(file => !isBookContainer(file.path));
+  const numbered = numberedAlbumGroups(directory, allTracks);
+  groups.push(...numbered);
+  const groupedFiles = new Set(numbered.flatMap(group => group.files));
+  const tracks = allTracks.filter(file => !groupedFiles.has(file));
   if (!tracks.length) return groups;
   const tagGroups = new Map<string, AudioFile[]>();
   for (const file of tracks) {
@@ -452,7 +509,7 @@ function metadataFor(group: Group, ordered: AudioFile[]) {
   const albums = distinct(ordered.map(file => file.tags.album).filter(meaningfulAlbum));
   const authors = distinct(ordered.map(file => file.tags.artist));
   const narrators = distinct(ordered.map(file => file.tags.narrator));
-  const author = authors[0] ?? "";
+  const author = (group.method === "numberedTracks" ? first.tags.trackArtist : authors[0]) ?? "";
   let bookDirectory = group.directory;
   if (/^(?:tracks?|audio|files|audiobook)$/i.test(path.posix.basename(bookDirectory))) {
     bookDirectory = path.posix.dirname(bookDirectory);
@@ -467,12 +524,14 @@ function metadataFor(group: Group, ordered: AudioFile[]) {
     title = title.split(" - ").slice(1).join(" - ") || title;
   }
   if (group.method === "tags" && albums.length === 1) title = albums[0];
+  if (group.method === "numberedTracks") title = first.tags.album ?? title;
   if (group.method === "recording") title = standaloneMp3(first) ?? title;
   title = title.replace(/\s*\(unabridged\)\s*$/i, "").trim();
   const evidence = [
     "folder" === group.method ? "Audio tracks share a dedicated folder."
       : "parts" === group.method ? "Filenames identify numbered parts with the same base title."
         : "discs" === group.method ? "Matching filenames appear in distinct numbered disc folders."
+        : "numberedTracks" === group.method ? "Filenames and tags identify one continuous track sequence across the numbered album sections."
         : "tags" === group.method ? "Audio tracks share an album and author, and their filenames support the track numbering."
           : group.method === "recording" ? "One book-length MP3. Its title and author tags match the filename."
             : "One standalone audio file.",
@@ -501,7 +560,8 @@ function metadataFor(group: Group, ordered: AudioFile[]) {
         && normalized(file.tags.artist ?? "") === normalized(author))
         && (ordered.length === 1 ? completeRecording(first) : completeTrackSequence(ordered))));
   return { title, author, evidence, duration, autoImportEligible, narrator: narrators[0], series: series === "." ? undefined : series,
-    seriesNumber: (suffixed || prefixed) ? Number(suffixed?.[3] ?? prefixed?.[1]) : undefined,
+    seriesNumber: (suffixed || prefixed) && group.method !== "numberedTracks" ? Number(suffixed?.[3] ?? prefixed?.[1]) : undefined,
+    requiresAllTracks: group.method === "numberedTracks" ? true as const : undefined,
     reviewReason: group.reviewReason ?? (conflictingContainer
       ? "The filename and album tag disagree. Confirm the title and whether this is a combined recording." : undefined) };
 }
@@ -616,12 +676,16 @@ export async function analyzeCollection(input: string, options: {
     }
   }
   const extras = ownExtras(candidates, groups, files.filter(file => !isAudio(file.path)).map(file => file.path), unassigned);
+  candidates.sort((a, b) => compare(a.files[0], b.files[0]));
+  const fingerprint = createHash("sha256").update(JSON.stringify(files));
+  // A preview made before these tracks were grouped must be refreshed before approval.
+  for (const candidate of candidates) if (candidate.requiresAllTracks) fingerprint.update(JSON.stringify(candidate.files));
   return {
-    candidates: candidates.sort((a, b) => compare(a.files[0], b.files[0])),
+    candidates,
     unassigned: unassigned.sort(compare),
     extras,
     warnings: warnings.sort(compare),
-    fingerprint: createHash("sha256").update(JSON.stringify(files)).digest("hex"),
+    fingerprint: fingerprint.digest("hex"),
     files,
     mixedTrackAlbums,
     incompleteInventory,
