@@ -36,6 +36,7 @@ export interface CollectionCandidate {
   requiresAllTracks?: true;
   duration?: number;
   narrator?: string;
+  narratorFromName?: true;
   series?: string;
   seriesNumber?: number;
 }
@@ -503,30 +504,104 @@ function groupsForDirectory(directory: string, files: AudioFile[], unassigned: s
   return groups;
 }
 
-function metadataFor(group: Group, ordered: AudioFile[]) {
+const narratedReleaseSuffix = /\s+\(v\d+(?:\.\d+)*\s+(?:19|20)\d{2}\)$/i;
+const narrationSuffix = /\s+(?:\((?:([^()]+?)\s+-\s+)?(?:read|narrated)\s+by\s+([^()]+)\)|(?:read|narrated)\s+by\s+([^()[\]]+))$/i;
+const leadingYear = /^(?:18|19|20)\d{2}\s+-\s+(?=\S)/;
+const editionSuffix = /\s+\(?(unabr(?:idged)?|abr(?:idged)?)\)?$/i;
+const yearSuffix = /\s+\((?:18|19|20)\d{2}\)$/;
+
+function parseNarratedName(value: string, allowBareCredit = false) {
+  const name = value.replace(narratedReleaseSuffix, "").trim();
+  const qualifier = /\s+(\[[^[\]]+\])$/.exec(name);
+  const label = qualifier ? name.slice(0, qualifier.index) : name;
+  const trailingEdition = editionSuffix.exec(label);
+  const credited = trailingEdition ? label.slice(0, trailingEdition.index) : label;
+  const narration = narrationSuffix.exec(credited);
+  if (!narration) return;
+
+  const narrator = (narration[2] ?? narration[3]).replace(/,\s*etc\.?$/i, "").trim();
+  const creditPrefix = credited.slice(0, narration.index);
+  const cassette = /\s+\((cassette rip)\)$/i.exec(creditPrefix);
+  const book = cassette ? creditPrefix.slice(0, cassette.index) : creditPrefix;
+  const annotation = narration[1]?.trim();
+  const editionNote = annotation && !/^(?:[a-z]{1,6}\s*\d{1,3}$|with\s)/i.test(annotation) ? annotation : undefined;
+  const note = editionNote ?? cassette?.[1];
+  const editionQualifier = qualifier?.[1] ?? (note ? "[" + note + "]" : undefined);
+  const bookEdition = editionSuffix.exec(book);
+  const dated = bookEdition ? book.slice(0, bookEdition.index) : book;
+  const subject = dated.replace(yearSuffix, "");
+  const byline = /^(\S.*)\s+by\s+(\S.*)$/i.exec(subject);
+  // With no explicit author, require a parenthesized credit or release decoration.
+  if (!allowBareCredit && !byline && !narration[2] && !bookEdition && !trailingEdition && !cassette
+    && !narratedReleaseSuffix.test(value) && subject === dated) return;
+  const titleText = (byline?.[1] ?? subject).replace(leadingYear, "").trim();
+  const series = /^(.+\b(?:trilogy|series|saga|cycle))\s+(\d{1,3})\s+(.+)$/i.exec(titleText);
+  const baseTitle = series?.[3] ?? titleText;
+  const author = byline?.[2].trim();
+  if (!baseTitle || !/\p{L}/u.test(narrator) || (author && !/\p{L}/u.test(author))) return;
+
+  const edition = bookEdition?.[1] ?? trailingEdition?.[1];
+  return { baseTitle, abridged: edition?.toLowerCase().startsWith("abr"), qualifier: editionQualifier, author, narrator,
+    series: series?.[1], seriesNumber: series ? Number(series[2]) : undefined };
+}
+
+function metadataFor(group: Group, ordered: AudioFile[], audioByDirectory: ReadonlyMap<string, number>) {
   const first = ordered[0];
   const titles = distinct(ordered.map(file => file.tags.title));
   const albums = distinct(ordered.map(file => file.tags.album).filter(meaningfulAlbum));
   const authors = distinct(ordered.map(file => file.tags.artist));
   const narrators = distinct(ordered.map(file => file.tags.narrator));
-  const author = (group.method === "numberedTracks" ? first.tags.trackArtist : authors[0]) ?? "";
+  const taggedAuthor = (group.method === "numberedTracks" ? first.tags.trackArtist : authors[0]) ?? "";
   let bookDirectory = group.directory;
   if (/^(?:tracks?|audio|files|audiobook)$/i.test(path.posix.basename(bookDirectory))) {
     bookDirectory = path.posix.dirname(bookDirectory);
   }
   const folder = path.posix.basename(bookDirectory);
-  const name = group.method === "folder" && folder !== "." ? folder
+  const ownsDirectory = audioByDirectory.get(bookDirectory) === group.files.length;
+  const usesFolderTitle = group.method === "folder" && folder !== ".";
+  const name = usesFolderTitle ? folder
     : group.method === "parts" ? explicitPart(first.path)!.title : stem(first.path);
   const prefixed = /^(\d{1,3}(?:\.\d+)?)\s*[-._]\s*(.+)$/.exec(name);
   const suffixed = /^(.+?)\s+-\s+(.+?),\s+(?:book|vol\.?)\s+(\d+(?:\.\d+)?)$/i.exec(name);
   let title = suffixed?.[1] ?? prefixed?.[2] ?? name;
-  if (author && normalized(title.split(" - ")[0]) === normalized(author)) {
+  if (taggedAuthor && normalized(title.split(" - ")[0]) === normalized(taggedAuthor)) {
     title = title.split(" - ").slice(1).join(" - ") || title;
   }
   if (group.method === "tags" && albums.length === 1) title = albums[0];
   if (group.method === "numberedTracks") title = first.tags.album ?? title;
   if (group.method === "recording") title = standaloneMp3(first) ?? title;
   title = title.replace(/\s*\(unabridged\)\s*$/i, "").trim();
+  const fromTitle = usesFolderTitle && !ownsDirectory ? undefined : parseNarratedName(title);
+  const fromFolder = ownsDirectory ? parseNarratedName(folder) : undefined;
+  const folderCredit = fromFolder && (group.method === "folder"
+    || matchesTitle(fromFolder.baseTitle, fromTitle?.baseTitle ?? title)) ? fromFolder : undefined;
+  const credits = fromTitle ? {
+    ...fromTitle,
+    author: fromTitle.author ?? folderCredit?.author,
+    abridged: fromTitle.abridged ?? folderCredit?.abridged,
+    qualifier: fromTitle.qualifier ?? folderCredit?.qualifier,
+    series: fromTitle.series ?? folderCredit?.series,
+    seriesNumber: fromTitle.seriesNumber ?? folderCredit?.seriesNumber,
+  } : folderCredit;
+  const authorLabel = parseNarratedName(taggedAuthor, Boolean(credits));
+  let author = credits?.author ?? taggedAuthor;
+  if (!credits?.author && authorLabel) {
+    author = "";
+    if (credits && matchesTitle(credits.baseTitle, authorLabel.baseTitle)) {
+      author = authorLabel.author ?? "";
+    } else if (!credits) {
+      const byline = /^(\S.*)\s+by\s+([^()]+?)(?:\s+\([^()]+\))?$/i.exec(stem(first.path));
+      const comparisonTitle = title.replace(leadingYear, "").replace(/\s+\([^()]+\)$/, "");
+      if (byline && normalized(byline[1]) === normalized(comparisonTitle)) author = byline[2].trim();
+    }
+  } else if (credits && !credits.author && normalized(credits.narrator) === normalized(taggedAuthor)) {
+    author = "";
+  }
+  const narrator = credits?.narrator ?? narrators[0];
+  if (credits) {
+    const baseTitle = normalized(title) === normalized(credits.baseTitle) ? title : credits.baseTitle;
+    title = baseTitle + (credits.abridged ? " (Abridged)" : "") + (credits.qualifier ? " " + credits.qualifier : "");
+  }
   const evidence = [
     "folder" === group.method ? "Audio tracks share a dedicated folder."
       : "parts" === group.method ? "Filenames identify numbered parts with the same base title."
@@ -536,6 +611,7 @@ function metadataFor(group: Group, ordered: AudioFile[]) {
           : group.method === "recording" ? "One book-length MP3. Its title and author tags match the filename."
             : "One standalone audio file.",
     "Path title: " + name,
+    ...(credits ? ["Narrator credit: " + credits.narrator] : []),
     ...albums.slice(0, 3).map(album => "Album tag: " + album),
     ...titles.slice(0, 2).map(title => "Title tag: " + title),
     ...authors.slice(0, 2).map(artist => "Artist tag: " + artist),
@@ -550,17 +626,20 @@ function metadataFor(group: Group, ordered: AudioFile[]) {
   });
   const duration = ordered.every(file => file.tags.duration !== undefined)
     ? ordered.reduce((sum, file) => sum + (file.tags.duration ?? 0), 0) : undefined;
-  const series = suffixed?.[2] || (group.method === "folder" && prefixed
+  const series = credits?.series ?? suffixed?.[2] ?? (group.method === "folder" && prefixed
     ? path.posix.basename(path.posix.dirname(bookDirectory)) : undefined);
-  const autoImportEligible = !group.reviewReason && !conflictingContainer && Boolean(author)
+  const seriesNumber = credits?.seriesNumber ?? ((suffixed || prefixed) && group.method !== "numberedTracks"
+    ? Number(suffixed?.[3] ?? prefixed?.[1]) : undefined);
+  const autoImportEligible = !credits && !authorLabel && !group.reviewReason && !conflictingContainer && Boolean(author)
     && ![title, name, ...albums, ...titles].some(value => COMBINED_RECORDING.test(value))
     && (group.method === "recording"
       || (group.method === "container" && completeRecording(first) && matchesTitle(title, first.tags.title ?? first.tags.album))
       || (group.method === "folder" && Boolean(folder) && (duration ?? 0) >= MIN_STANDALONE_SECONDS && ordered.every(file => matchesTitle(title, file.tags.album)
         && normalized(file.tags.artist ?? "") === normalized(author))
         && (ordered.length === 1 ? completeRecording(first) : completeTrackSequence(ordered))));
-  return { title, author, evidence, duration, autoImportEligible, narrator: narrators[0], series: series === "." ? undefined : series,
-    seriesNumber: (suffixed || prefixed) && group.method !== "numberedTracks" ? Number(suffixed?.[3] ?? prefixed?.[1]) : undefined,
+  return { title, author, evidence, duration, autoImportEligible, narrator, narratorFromName: credits ? true as const : undefined,
+    series: series === "." ? undefined : series,
+    seriesNumber,
     requiresAllTracks: group.method === "numberedTracks" ? true as const : undefined,
     reviewReason: group.reviewReason ?? (conflictingContainer
       ? "The filename and album tag disagree. Confirm the title and whether this is a combined recording." : undefined) };
@@ -651,6 +730,12 @@ export async function analyzeCollection(input: string, options: {
   });
   const unassigned: string[] = [];
   const groups = [...directories].flatMap(([directory, files]) => groupsForDirectory(directory, files, unassigned));
+  const audioByDirectory = new Map<string, number>();
+  for (const [directory, tracks] of directories) {
+    for (let owner = directory; owner && owner !== "."; owner = path.posix.dirname(owner)) {
+      audioByDirectory.set(owner, (audioByDirectory.get(owner) ?? 0) + tracks.length);
+    }
+  }
   const candidates = groups.map((group): CollectionCandidate => {
     const ordered = group.files.sort(trackOrder);
     const paths = ordered.map(file => file.path);
@@ -658,7 +743,7 @@ export async function analyzeCollection(input: string, options: {
       id: createHash("sha256").update(JSON.stringify([...paths].sort(compare))).digest("hex"),
       files: paths,
       extras: [],
-      ...metadataFor(group, ordered),
+      ...metadataFor(group, ordered, audioByDirectory),
     };
   });
   const byTitle = new Map<string, CollectionCandidate[]>();
@@ -677,7 +762,8 @@ export async function analyzeCollection(input: string, options: {
   }
   const extras = ownExtras(candidates, groups, files.filter(file => !isAudio(file.path)).map(file => file.path), unassigned);
   candidates.sort((a, b) => compare(a.files[0], b.files[0]));
-  const fingerprint = createHash("sha256").update(JSON.stringify(files));
+  const fingerprint = createHash("sha256").update(JSON.stringify(files))
+    .update(JSON.stringify(candidates.map(({ id, title, author, narrator }) => [id, title, author, narrator])));
   // A preview made before these tracks were grouped must be refreshed before approval.
   for (const candidate of candidates) if (candidate.requiresAllTracks) fingerprint.update(JSON.stringify(candidate.files));
   return {

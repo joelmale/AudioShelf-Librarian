@@ -646,7 +646,7 @@ export class CollectionReview {
       if (candidate?.series && candidate.seriesNumber !== undefined) {
         metadata.series = [{ name: candidate.series, sequence: candidate.seriesNumber }];
       }
-      if (candidate?.narrator && !metadata.narrator) metadata.narrator = candidate.narrator;
+      if (candidate?.narrator && (candidate.narratorFromName || !metadata.narrator)) metadata.narrator = candidate.narrator;
       await fs.writeFile(sidecar, JSON.stringify({ ...metadata, title: group.title, authors: [group.author] }, null, 2));
       for (const filename of [...group.files, ...(candidate?.extras ?? [])]) {
         const file = files.get(filename)!;

@@ -133,6 +133,13 @@ describe("Collection review", () => {
     expect(document.body.textContent).not.toContain("tracks already assigned");
   });
 
+  it("shows the proposed narrator separately from the title and author", async () => {
+    const voiced = { ...alpha, narrator: "Example Narrator" };
+    await openReview({ ...preview, candidates: [voiced, beta] });
+    expect(group("Alpha").textContent).toContain("Read by Example Narrator");
+    expect(group("Beta").textContent).not.toContain("Read by");
+  });
+
   it("moves selected tracks and sends only the explicitly approved group", async () => {
     const fetchMock = await openReview();
     expect(document.body.textContent).toContain("Album and folder agree");

@@ -66,6 +66,85 @@ describe("collection analyzer", () => {
     }
   });
 
+  it.each([
+    ["1984 by George Orwell (read by Frank Muller) (v3 2026)", "1984", "George Orwell", "Frank Muller"],
+    ["A Map of the World by Jane Hamilton (1994) Read by Frank Muller (v3 2026)", "A Map of the World", "Jane Hamilton", "Frank Muller"],
+    ["All Fall Down by Lee Gruenfeld (1994) Abr Read by Frank Muller (v3 2026)", "All Fall Down (Abridged)", "Lee Gruenfeld", "Frank Muller"],
+    ["A Walk to Remember by Nicholas Sparks (1999) Read by Frank Muller [Hachette Audio Version] (v3 2026)",
+      "A Walk to Remember [Hachette Audio Version]", "Nicholas Sparks", "Frank Muller"],
+    ["Dalva by Jim Harrison (1988) read by Alyssa Bresnahan & Frank Muller (v3 2026)", "Dalva", "Jim Harrison", "Alyssa Bresnahan & Frank Muller"],
+    ["1988 - The Queen of the Damned (VC3 - read by Frank Muller)", "The Queen of the Damned", "Tagged Author", "Frank Muller"],
+    ["1984 - The Talisman (with Peter Straub - read by Frank Muller)", "The Talisman", "Tagged Author", "Frank Muller"],
+    ["Mr Majestyk (Unabr) read by Frank Muller", "Mr Majestyk", "Tagged Author", "Frank Muller"],
+    ["1982 - The Gunslinger (DT1 - original edition - read by Frank Muller)", "The Gunslinger [DT1 - original edition]", "Tagged Author", "Frank Muller"],
+    ["1996 - The Green Mile (Cassette Rip) read by Frank Muller", "The Green Mile [Cassette Rip]", "Tagged Author", "Frank Muller"],
+    ["Murder by Moonlight by Example Author (2001) Narrated by Example Narrator",
+      "Murder by Moonlight", "Example Author", "Example Narrator"],
+  ])("separates the book credits in %s", async (folder, title, author, narrator) => {
+    write(folder + "/Chapter 01.mp3", {
+      album: "Source Album", artist: "Tagged Author", track: { no: 1, of: 2 }, composer: ["Unrelated Composer"],
+    });
+    write(folder + "/Chapter 02.mp3", {
+      album: "Source Album", artist: "Tagged Author", track: { no: 2, of: 2 }, composer: ["Unrelated Composer"],
+    });
+    expect((await analyzeCollection(root)).candidates).toMatchObject([{ title, author, narrator, autoImportEligible: false }]);
+  });
+
+  it("keeps a collection folder's credits off its individual recordings", async () => {
+    const folder = "Collected by Pack Author (Read by Pack Narrator)/";
+    write(folder + "First Recording.m4b", { title: "First Recording", artist: "Actual Author", composer: ["Actual Narrator"] });
+    write(folder + "Second Recording.m4b", { title: "Second Recording", artist: "Other Author" });
+    expect((await analyzeCollection(root)).candidates).toMatchObject([
+      { title: "First Recording", author: "Actual Author", narrator: "Actual Narrator" },
+      { title: "Second Recording", author: "Other Author", narrator: undefined },
+    ]);
+  });
+
+  it("isolates an explicit series prefix and avoids inventing an author from a reader credit", async () => {
+    write("Border Trilogy 1 All the Pretty Horses by Cormac McCarthy (1992) Read by Frank Muller/Chapter 01.mp3");
+    write("Another Book (Read by Frank Muller)/Chapter 01.mp3", { artist: "Frank Muller" });
+    write("How to Be Read by Millions.m4b", { artist: "Actual Author" });
+    expect((await analyzeCollection(root)).candidates).toMatchObject([
+      { title: "Another Book", author: "", narrator: "Frank Muller" },
+      { title: "All the Pretty Horses", author: "Cormac McCarthy", series: "Border Trilogy", seriesNumber: 1 },
+      { title: "How to Be Read by Millions", author: "Actual Author", narrator: undefined },
+    ]);
+  });
+
+  it("uses a matching filename byline instead of an unrelated narrated anthology tag", async () => {
+    write("1998 - Little Sisters (Prequel)/Little Sisters by Example Author (Prequel).mp3", {
+      artist: "Legends by Anthology Contributors (Read by Anthology Narrator)",
+    });
+    expect((await analyzeCollection(root)).candidates).toMatchObject([{
+      author: "Example Author", narrator: undefined, autoImportEligible: false,
+    }]);
+  });
+
+  it("keeps author blank when the artist tag repeats a narrator-only title", async () => {
+    const title = "Collected Stories of Oscar Wilde";
+    write(title + " Read by Frank Muller (v3 2026)/Chapter 01.mp3", {
+      artist: title + " Read by Frank Muller",
+    });
+    expect((await analyzeCollection(root)).candidates).toMatchObject([{ title, author: "", narrator: "Frank Muller" }]);
+  });
+
+  it("does not borrow credits through a Tracks wrapper when a sibling recording shares the parent", async () => {
+    const parent = "Collection by Pack Author (Read by Pack Narrator)";
+    write(parent + "/Tracks/01.mp3", { album: "First Story", artist: "First Author" });
+    write(parent + "/Sibling/Second Story.m4b", { artist: "Second Author" });
+    expect((await analyzeCollection(root)).candidates).toEqual(expect.arrayContaining([
+      expect.objectContaining({ author: "First Author", narrator: undefined }),
+      expect.objectContaining({ title: "Second Story", author: "Second Author", narrator: undefined }),
+    ]));
+  });
+
+  it("combines a matching filename and folder credit without dropping the edition", async () => {
+    write("Novel by Example Author (1994) Abr Read by Example Narrator [Publisher Version]/Novel (Read by Example Narrator).m4b");
+    expect((await analyzeCollection(root)).candidates).toMatchObject([{
+      title: "Novel (Abridged) [Publisher Version]", author: "Example Author", narrator: "Example Narrator",
+    }]);
+  });
+
   it("finds standalone MP3 books and leaves excerpts and multipart tracks unassigned", async () => {
     vi.mocked(parseBlob).mockImplementation(async blob => {
       const common = JSON.parse(new TextDecoder().decode(await blob.slice().arrayBuffer()));

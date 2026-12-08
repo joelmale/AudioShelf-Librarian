@@ -24,6 +24,7 @@ interface Candidate extends BookGroup {
   evidence: string[];
   reviewReason?: string;
   duration?: number;
+  narrator?: string;
   duplicate?: string;
   decisionToken?: string;
   duplicateSource?: "Audiobookshelf" | "Library folder";
@@ -421,6 +422,7 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
                 <span className={ready ? "intake-status intake-status-ready" : "intake-status intake-status-review"}>{ready ? "Ready" : draft.suggestion?.duplicate ? "Possible duplicate" : "Needs review"}</span>
               </div>
               <p className="intake-muted">{draft.author || "Author missing"} · {draft.files.length} {draft.files.length === 1 ? "file" : "files"}
+                {draft.suggestion?.narrator && <> · Read by {draft.suggestion.narrator}</>}
                 {draft.suggestion?.duration !== undefined && <> · {Math.max(1, Math.round(draft.suggestion.duration / 60))} min</>}
               </p>
               {(draft.suggestion?.duplicate || draft.suggestion?.reviewReason || draft.suggestion?.autoImportEligible === false) && <p className="intake-notice-warning">
