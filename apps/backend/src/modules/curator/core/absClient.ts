@@ -182,6 +182,18 @@ export class ABSClient {
     return out;
   }
 
+  /** Fetch indexed audio file metadata without modifying library items. */
+  async getBookAudioFiles(ids: string[]) {
+    const schema = z.object({
+      libraryItems: z.array(z.object({
+        id: z.string(),
+        media: z.object({ audioFiles: z.unknown() }).nullish(),
+      })),
+    });
+    const { libraryItems } = await this.request('POST', '/api/items/batch/get', schema, { libraryItemIds: ids });
+    return libraryItems;
+  }
+
   async getBook(bookId: string): Promise<ABSLibraryItem> {
     return this.request(
       'GET',

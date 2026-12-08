@@ -1,5 +1,6 @@
 import { CheckCircle2 } from "lucide-react";
 import { Link } from "react-router-dom";
+import { LibraryAudioFormatsCard } from "./LibraryAudioFormatsCard.js";
 import { useLibraryHealth } from "../../features/curator/api.js";
 
 export function HealthReportPage() {
@@ -18,9 +19,9 @@ export function HealthReportPage() {
       </div>
 
       {libHealth.isLoading && <p className="v2-muted">Loading health report...</p>}
-      {libHealth.data && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', marginTop: '2rem' }}>
-          
+      {libHealth.isError && <p role="alert">Could not load the health score and diagnostics.</p>}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', marginTop: '2rem' }}>
+        {libHealth.data && (
           <div style={{ display: 'flex', gap: '1.5rem', alignItems: 'stretch', flexWrap: 'wrap' }}>
             <div className="v2-card" style={{ width: 'min(100%, 280px)', minHeight: 280, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '1.75rem 1.25rem', flexShrink: 0 }}>
               <div style={{ position: 'relative', width: 130, height: 130, margin: '0 auto 1rem' }}>
@@ -44,7 +45,7 @@ export function HealthReportPage() {
               <span className="v2-kicker cyan" style={{ marginBottom: '0.5rem' }}>Diagnostics benchmark</span>
               <h3 style={{ fontSize: '1.35rem', margin: '0 0 0.65rem 0' }}>Canonical Library Health</h3>
               <p style={{ color: 'var(--v2-muted)', margin: '0 0 1.25rem 0', lineHeight: 1.55 }}>
-                Your library health is determined by evaluating completeness of metadata, correct file formats, proper directory structure, and the absence of duplicates.
+                The health score reflects metadata completeness, folder layout, and potential duplicates.
               </p>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: '1rem', borderTop: '1px solid var(--v2-line)', paddingTop: '1rem' }}>
                 <div>
@@ -55,14 +56,15 @@ export function HealthReportPage() {
                   <small style={{ color: 'var(--v2-dim)', display: 'block', fontSize: '0.75rem' }}>Complete metadata</small>
                   <strong style={{ fontSize: '1.15rem', color: 'var(--v2-text)' }}>{libHealth.data.totals.completeMetadata}</strong>
                 </div>
-                <div>
-                  <small style={{ color: 'var(--v2-dim)', display: 'block', fontSize: '0.75rem' }}>M4B files</small>
-                  <strong style={{ fontSize: '1.15rem', color: 'var(--v2-text)' }}>{libHealth.data.totals.m4b}</strong>
-                </div>
               </div>
             </div>
           </div>
 
+        )}
+
+        <LibraryAudioFormatsCard />
+
+        {libHealth.data && (
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem' }}>
             {/* Metadata */}
             <div className="v2-card">
@@ -75,20 +77,6 @@ export function HealthReportPage() {
               </div>
               <div style={{ marginTop: '1.5rem' }}>
                 <Link to="/curate/tags" className="v2-button v2-button-secondary">Review missing tags</Link>
-              </div>
-            </div>
-
-            {/* Files */}
-            <div className="v2-card">
-              <div className="v2-card-head">
-                <span className="v2-kicker cyan"><CheckCircle2/> Files ({libHealth.data.health?.files.score ?? 0}%)</span>
-              </div>
-              <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <p style={{ color: 'var(--text-secondary)', margin: 0, fontSize: '0.9rem' }}>Books encoded in optimized M4B format.</p>
-                <strong className={libHealth.data.health?.files.status === 'Attention' ? 'bad' : 'ok'}>{libHealth.data.health?.files.status}</strong>
-              </div>
-              <div style={{ marginTop: '1.5rem' }}>
-                <Link to="/curate/encode" className="v2-button v2-button-secondary">Open Encoder</Link>
               </div>
             </div>
 
@@ -121,8 +109,8 @@ export function HealthReportPage() {
               </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
