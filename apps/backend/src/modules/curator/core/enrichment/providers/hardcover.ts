@@ -34,6 +34,7 @@
 import { AppError } from '../../errors.js';
 import type { Book } from '../../types.js';
 import type { EnrichmentPayload, EnrichmentProvider } from '../types.js';
+import { parseTitle, titleWithoutNarrationCredit } from '../titleParse.js';
 import { matchesBook } from './matching.js';
 
 const HARDCOVER_ENDPOINT = 'https://api.hardcover.app/v1/graphql';
@@ -202,7 +203,8 @@ export function createHardcoverProvider(options: HardcoverProviderOptions): Enri
     name: 'hardcover',
 
     async lookup(book: Book, fetchImpl: typeof fetch): Promise<EnrichmentPayload | null> {
-      const query = [book.title, book.author].filter(Boolean).join(' ').trim();
+      const title = titleWithoutNarrationCredit(book.title) ? parseTitle(book.title, book.author).normalizedTitle : book.title;
+      const query = [title, book.author].filter(Boolean).join(' ').trim();
       if (!query) return null;
 
       const controller = new AbortController();
@@ -246,7 +248,7 @@ export function createHardcoverProvider(options: HardcoverProviderOptions): Enri
       const matched = hits.find((doc) =>
         matchesBook(
           { title: typeof doc.title === 'string' ? doc.title : '', authors: asStringArray(doc.author_names) },
-          book.title,
+          title,
           book
         ));
       if (!matched) return null;

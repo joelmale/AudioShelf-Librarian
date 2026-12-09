@@ -159,6 +159,29 @@ function stripEditionMarkers(value: string): string {
   return value.replace(/\s*\((?:un)?abridged\)\s*/gi, ' ');
 }
 
+/** Remove an explicit trailing audiobook credit, along with its edition marker. */
+export function titleWithoutNarrationCredit(value: string): { title: string; titleWithYear?: string } | null {
+  const credit = value.match(/\s+(?:\((?:read|narrated)\s+by\s+([^()]+)\)|(?:read|narrated)\s+by\s+([^()[\]]+))\s*$/i);
+  if (!credit) return null;
+
+  const name = (credit[1] ?? credit[2]).trim();
+  if (!/^\p{L}[\p{L}\p{M}.'’-]*(?:[\s,]+\p{L}[\p{L}\p{M}.'’-]*){1,7}$/u.test(name)) return null;
+
+  const prefix = value.slice(0, credit.index);
+  const separated = /\s[-–—]\s*$/.test(prefix);
+  const releaseName = separated ? prefix.replace(/\s[-–—]\s*$/, '') : prefix;
+  const title = releaseName.replace(/\s*\((?:un)?abr(?:idged)?\.?\)\s*$/i, '');
+  if (!credit[1] && !separated && title === releaseName) return null;
+  // In this release convention the year before a title accompanies the edition
+  // marker. Leave it out of the lookup without treating it as publication data.
+  const dated = title !== releaseName && title.match(/^(\d{4})\s+(?=\p{L})(.+)$/u);
+  const titleWithYear = tidy(title);
+  if (!titleWithYear) return null;
+  return dated && isYearToken(dated[1])
+    ? { title: tidy(dated[2]), titleWithYear }
+    : { title: titleWithYear };
+}
+
 function tidy(value: string): string {
   return value
     .replace(/\s+/g, ' ')
@@ -339,7 +362,12 @@ export function looksLikeSeriesLabel(segment: string): boolean {
  */
 export function parseTitle(rawTitle: string, knownAuthor?: string | null): TitleParse {
   const original = rawTitle ?? '';
-  const cleaned = tidy(stripEditionMarkers(original));
+  const narration = titleWithoutNarrationCredit(original);
+  const titleWithYear = narration?.titleWithYear;
+  const narrationTitle = narration && titleWithYear && knownAuthor && nameKey(narration.title) === nameKey(knownAuthor)
+    ? titleWithYear
+    : narration?.title;
+  const cleaned = tidy(stripEditionMarkers(narrationTitle ?? original));
 
   const empty: TitleParse = {
     original,
@@ -545,7 +573,7 @@ export function parseTitle(rawTitle: string, knownAuthor?: string | null): Title
 
   const deduped: string[] = [];
   const seen = new Set<string>();
-  for (const candidate of candidates) {
+  for (const candidate of titleWithYear ? [...candidates, titleWithYear] : candidates) {
     // titleKey, not nameKey — word order matters in a title.
     const key = titleKey(candidate);
     if (!key || seen.has(key)) continue;
@@ -558,7 +586,7 @@ export function parseTitle(rawTitle: string, knownAuthor?: string | null): Title
   // inferred author is explicitly not enough — it stays `low` so a human sees
   // it in the review table before it is written.
   const confidence: 'high' | 'low' =
-    !soleSegmentYearStripped && (authorConfirmed || (deduped.length === 1 && !authorInferred))
+    !titleWithYear && !soleSegmentYearStripped && (authorConfirmed || (deduped.length === 1 && !authorInferred))
       ? 'high'
       : 'low';
 

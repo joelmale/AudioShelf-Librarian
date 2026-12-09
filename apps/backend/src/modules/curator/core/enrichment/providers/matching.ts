@@ -13,7 +13,7 @@
  */
 import { normalizeForMatching } from '../../externalKey.js';
 import type { Book } from '../../types.js';
-import { parseTitle } from '../titleParse.js';
+import { parseTitle, titleWithoutNarrationCredit } from '../titleParse.js';
 
 /**
  * Substring-tolerant equality on already-normalized strings. Deliberately
@@ -94,7 +94,10 @@ function withoutAnnotations(title: string): string[] {
 }
 
 export function candidateTitlesFor(book: Book): string[] {
-  const parse = book.titleParse ?? parseTitle(book.title, book.author);
+  // A saved parse can predate recognition of explicit narrator credits.
+  const parse = book.titleParse && !titleWithoutNarrationCredit(book.title)
+    ? book.titleParse
+    : parseTitle(book.title, book.author);
   const candidates = [...parse.candidateTitles];
   if (book.title && !candidates.includes(book.title)) candidates.push(book.title);
 

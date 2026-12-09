@@ -43,6 +43,7 @@ import { computeSampleSize, selectSample } from '../tagger.js';
 import type { Book, ExternalMetadataStatus, ProgressCallback } from '../types.js';
 import type { CuratorDb } from '../db.js';
 import type { ActionLog } from '../actionLog.js';
+import { parseTitle, titleWithoutNarrationCredit } from './titleParse.js';
 import { resolveDescription } from './descriptionText.js';
 import { isQuotaExhausted, isRateLimited } from './providers/throttle.js';
 import { isEnrichmentPayload, rebuildBookEntities } from './rebuild.js';
@@ -170,9 +171,11 @@ function buildQualityReport(
     // see the docblock on EnrichmentQualityReport.examples.entities. Stable
     // within each group: the DB ordering is preserved by a boolean-only sort.
     const ordered = [...all].sort((a, b) => Number(b.notable) - Number(a.notable));
+    const lookupTitle = titleWithoutNarrationCredit(book.title) ? parseTitle(book.title, book.author).normalizedTitle : undefined;
     return {
       bookId: book.id,
       title: book.title,
+      ...(lookupTitle ? { lookupTitle } : {}),
       providers: bookProviderStatus.get(book.id) ?? {},
       entities: ordered.slice(0, 8).map((e) => ({ entity: e.entity, kind: e.kind, notable: e.notable })),
       entityCounts: { total: all.length, notable: all.filter((e) => e.notable).length },

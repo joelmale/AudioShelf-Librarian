@@ -45,6 +45,23 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 describe('openLibraryProvider', () => {
+  it('uses the cleaned lookup title and the catalogued author even with a stale saved parse', async () => {
+    const title = '1980 City Primeval (Unabr) read by Frank Muller';
+    const book = makeBook({ title, author: 'Elmore Leonard', titleParse: makeTitleParse({ candidateTitles: [title] }) });
+    const fetchImpl = vi.fn(async (url: string) => {
+      const query = new URL(url).searchParams.get('q');
+      const docs = query === 'title:"City Primeval" author:"Elmore Leonard"'
+        ? [{ key: '/works/city', title: 'City Primeval', author_name: ['Elmore Leonard'], subject: ['Crime fiction'] }]
+        : [];
+      return jsonResponse(200, { numFound: docs.length, docs });
+    });
+
+    await expect(openLibraryProvider.lookup(book, fetchImpl as typeof fetch)).resolves.toMatchObject({
+      subjects: ['Crime fiction'],
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
   it('has the stable provider name', () => {
     expect(openLibraryProvider.name).toBe('openlibrary');
   });

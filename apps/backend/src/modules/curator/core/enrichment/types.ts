@@ -188,6 +188,7 @@ export interface EnrichmentQualityReport {
   examples: Array<{
     bookId: string;
     title: string;
+    lookupTitle?: string;
     /** Status per provider THIS run (only providers that were due). */
     providers: Record<string, ExternalMetadataStatus>;
     /** Up to 8, post-rebuild, NOTABLE FIRST. Ordering matters: `book_entities`

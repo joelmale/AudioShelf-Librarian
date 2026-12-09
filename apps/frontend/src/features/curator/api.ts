@@ -367,6 +367,7 @@ export interface EnrichmentQualityReport {
   examples: Array<{
     bookId: string;
     title: string;
+    lookupTitle?: string;
     providers: Record<string, 'ok' | 'not-found' | 'error'>;
     /** Notable first — see the backend docblock. */
     entities: Array<{ entity: string; kind: string; notable: boolean }>;
