@@ -54,6 +54,10 @@ function fixture(pathname, search = "") {
   if (pathname === "/api/librarian/downloads/queue" || pathname === "/api/encode/queue" || pathname === "/api/encode/history" || pathname === "/api/log" || pathname === "/api/logs/actions") return [];
   if (pathname === "/api/librarian/downloads/pipeline") return P1_PIPELINE;
   if (pathname === "/api/librarian/recently-added") return { results: [P1_BOOK], total: 1 };
+  if (pathname === "/api/librarian/health/library/audio-formats") return {
+    status: "ready", total: 3, checked: 3, checkedAt: 0, formats: [{ extension: "m4b", books: 2 }],
+    mixed: 0, noAudio: 0, unavailable: 1,
+  };
   if (pathname === "/api/librarian/health/library") return P1_LIBRARY_HEALTH;
   if (pathname === "/api/tags/stats") return { totalBooks: 1, taggedBooks: 1, untaggedBooks: 0, vocabularySize: 1, avgTagTokens: null };
   if (pathname === "/api/readiness") return P1_READINESS;
@@ -185,6 +189,11 @@ async function navigationJourney(page, origin, report) {
     await page.locator("main").getByText(pattern).first().waitFor().catch((error) => {
       throw new Error(`${path} did not render expected destination content: ${error instanceof Error ? error.message : String(error)}`);
     });
+    if (path.endsWith("/health")) {
+      const formats = page.getByRole("region", { name: "Audio formats" });
+      await formats.getByText("M4B only", { exact: true }).waitFor();
+      await formats.getByText("Format unavailable", { exact: true }).waitFor();
+    }
     const selected = page.getByRole("navigation", { name: /primary navigation/i }).locator('[aria-current="page"]');
     assert(await selected.count() === 1, `${path} did not expose one selected primary navigation item.`);
     assert((await selected.first().innerText()).includes(selectedLabel), `${path} selected ${await selected.first().innerText()} instead of ${selectedLabel}.`);

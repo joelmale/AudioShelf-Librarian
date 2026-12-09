@@ -9,7 +9,6 @@ export function LibraryHealthDetails({ data }: { data: HealthData | undefined })
   const totals = data?.totals;
   const rows = [
     ["Metadata in ABS", health.metadata?.status ?? "Unknown", totals ? `${totals.completeMetadata}/${totals.books}` : ""],
-    ["M4B files", health.files?.status ?? "Unknown", health.files?.status === "Unknown" ? "not measured" : totals ? `${totals.m4b}/${totals.books}` : ""],
     ["Structure", health.structure?.status ?? "Unknown", totals?.structureIssues != null ? `${totals.structureIssues} misaligned` : "not measured"],
     ["Duplicates", health.duplicates?.status ?? "Unknown", totals ? `${totals.duplicates} found` : ""],
   ];
@@ -22,7 +21,7 @@ export function LibraryHealthSummary() {
     <h3>Library health</h3>
     <p>{health.isPending ? "Checking your library…" : health.isError ? "Library health could not be read." : `${health.data?.overallScore ?? "Unknown"} overall score`}</p>
     {health.data && <LibraryHealthDetails data={health.data} />}
-    <Link to="/library/manage/health">View full report</Link>
+    <Link to="/library/manage/health">View full report and audio formats</Link>
   </section>;
 }
 

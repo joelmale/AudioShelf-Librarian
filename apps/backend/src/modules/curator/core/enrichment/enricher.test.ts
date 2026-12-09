@@ -46,6 +46,19 @@ afterEach(() => {
 });
 
 describe('enrichBooks', () => {
+  it('reports the cleaned lookup title alongside the unchanged catalog title', async () => {
+    const db = new CuratorDb(':memory:');
+    databases.push(db);
+    const title = '1980 City Primeval (Unabr) read by Frank Muller';
+    addBook(db, { id: 'city', title });
+    const provider = stubProvider('catalog', async () => payload());
+
+    const result = await enrichBooks(db, [provider], { concurrency: 1, fetchImpl: noNetworkFetch });
+
+    expect(result.qualityReport?.examples[0]).toMatchObject({ title, lookupTitle: 'City Primeval' });
+    expect(db.getBook('city')?.title).toBe(title);
+  });
+
   it('happy path: unions entities across providers case-insensitively, merges sorted sources, counts entitiesWritten', async () => {
     const db = new CuratorDb(':memory:');
     databases.push(db);

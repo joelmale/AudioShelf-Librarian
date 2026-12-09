@@ -235,6 +235,26 @@ describe("collection import review", () => {
     expect(reopened.candidates).toEqual([expect.objectContaining({ files, requiresAllTracks: true })]);
   });
 
+  it("writes the approved title, author and credited reader into the library copy", async () => {
+    const folder = "Example Book by Example Author (1994) Read by Example Narrator";
+    await fixture(folder + "/Chapter 01.mp3");
+    const sourceMetadata = { title: folder, narrator: "Old Credit", publisher: "Example Publisher" };
+    await fixture(folder + "/metadata.json", JSON.stringify(sourceMetadata));
+    const { review, executeAction } = harness();
+    const preview = await review.preview(source);
+    const candidate = preview.candidates.find(book => book.files.includes(folder + "/Chapter 01.mp3"))!;
+    const { title, author, files } = candidate;
+    expect(candidate).toMatchObject({ title: "Example Book", author: "Example Author", narrator: "Example Narrator" });
+    const imported = await review.approve(source, preview.fingerprint, [{ title, author, files }]);
+    expect(imported.counts.imported).toBe(1);
+    expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+      book: expect.objectContaining({ title, authors: [author], narrator: "Example Narrator" }),
+    }));
+    const copied = JSON.parse(await fs.readFile(path.join(library, title, "metadata.json"), "utf8"));
+    expect(copied).toMatchObject({ title, authors: [author], narrator: "Example Narrator", publisher: sourceMetadata.publisher });
+    expect(JSON.parse(await fs.readFile(path.join(source, folder, "metadata.json"), "utf8"))).toEqual(sourceMetadata);
+  });
+
   it("builds a read-only preview and imports only approved files in their chosen order", async () => {
     const { review, executeAction } = harness();
     const preview = await review.preview(source);

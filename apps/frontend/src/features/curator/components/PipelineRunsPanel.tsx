@@ -259,7 +259,10 @@ function QualityReportView({ report }: { report: EnrichmentQualityReport }) {
           <tbody>
             {report.examples.map((ex) => (
               <tr key={ex.bookId}>
-                <td>{ex.title}</td>
+                <td>
+                  {ex.lookupTitle ?? ex.title}
+                  {ex.lookupTitle && <div className="muted">Catalog title: {ex.title}</div>}
+                </td>
                 <td className="muted" style={{ fontSize: 12 }}>
                   {Object.entries(ex.providers)
                     .map(([provider, status]) => `${provider}: ${status}`)

@@ -17,14 +17,6 @@ import type {
 /** The five browse buckets the bestsellers endpoint returns, keyed for the UI. */
 type BestsellerResultKey = "audible" | "audiobooksnow" | "apple" | "nytFiction" | "nytNonfiction";
 
-/**
- * ABS exposes per-file metadata outside the validated schema (the item schema is
- * `passthrough`), so this is the narrow shape the m4b probe actually reads.
- */
-interface AbsAudioFileProbe {
-  metadata?: { ext?: string | null } | null;
-}
-
 /** Per-source freshness the UI renders beside each bucket. */
 interface BestsellerSourceStatus {
   status: SourceFreshness;
@@ -61,6 +53,7 @@ import { INBOX_INCOMING_PREFIX } from "./services/torrentMonitor.js";
 import { HistoryStore } from "../../config/history.js";
 import { z } from "zod";
 import { COLLECTION_REVIEW_REASON } from "./services/audioLayout.js";
+import { LibraryAudioFormats } from "./services/libraryAudioFormats.js";
 import { inspectInbox } from "./services/inboxOverview.js";
 import { CollectionReview, CollectionConflict, COLLECTION_STAGING, within } from "./services/collectionReview.js";
 import { hasCollectionLayout } from "./services/collectionAnalyzer.js";
@@ -1880,6 +1873,16 @@ Respond strictly using this JSON schema:
     } finally { inboxOperations--; }
   });
 
+  const audioFormats = new LibraryAudioFormats();
+  router.get("/health/library/audio-formats", (_req, res) => {
+    const settings = SettingsStore.getInstance().getSettings();
+    if (!settings.absUrl || !settings.absToken) {
+      return res.status(503).json({ error: "ABS not configured" });
+    }
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(audioFormats.get(settings.absUrl, settings.absToken));
+  });
+
   router.get("/health/library", async (req, res) => {
     try {
       const settingsStore = SettingsStore.getInstance();
@@ -1891,7 +1894,6 @@ Respond strictly using this JSON schema:
       const libraries = await client.getLibraries();
       let totalBooks = 0;
       let completeMetadata = 0;
-      let totalM4b = 0;
       const allItems: ABSLibraryItem[] = [];
       const libraryItems: Array<{ library: ABSLibrary; items: ABSLibraryItem[] }> = [];
       
@@ -1912,14 +1914,6 @@ Respond strictly using this JSON schema:
           // completeness *in AudiobookShelf*.
           if (meta.title && meta.authorName && meta.description) {
             completeMetadata++;
-          }
-          const media = item.media as {
-            audioFiles?: AbsAudioFileProbe[];
-            tracks?: AbsAudioFileProbe[];
-          } | undefined;
-          const audioFiles = media?.audioFiles ?? media?.tracks ?? [];
-          if (audioFiles.some((f) => f?.metadata?.ext?.toLowerCase() === '.m4b')) {
-            totalM4b++;
           }
         }
       }
@@ -1953,19 +1947,8 @@ Respond strictly using this JSON schema:
           score: totalBooks === 0 ? 100 : Math.round((completeMetadata / totalBooks) * 100),
           status: (completeMetadata / (totalBooks || 1)) >= 0.95 ? 'Great' : (completeMetadata / (totalBooks || 1)) >= 0.85 ? 'Good' : 'Attention'
         },
-        files: totalM4b === 0 && totalBooks > 0
-          // ABS returns MINIFIED media on /libraries/{id}/items — no audioFiles
-          // array unless `expanded=1` is requested, which getLibraryItems does
-          // not do. So this counts zero for every book on every library, and a
-          // flat 0% here is a measurement failure, not a library with no M4Bs.
-          // Reporting Unknown is the honest answer until the fetch is fixed;
-          // scoring it 100 keeps a metric we cannot measure from dragging
-          // overallScore down the way the metadata/tags check used to.
-          ? { score: 100, status: 'Unknown', note: 'ABS list responses omit audioFiles; needs expanded=1' }
-          : {
-              score: Math.round((totalM4b / (totalBooks || 1)) * 100),
-              status: (totalM4b / (totalBooks || 1)) >= 0.95 ? 'Great' : (totalM4b / (totalBooks || 1)) >= 0.80 ? 'Good' : 'Attention'
-            },
+        // Retain the legacy response fields for older clients.
+        files: { score: 100, status: 'Unknown', note: 'See the audio format inventory' },
         structure: structure.status === 'Unknown'
           ? { ...structure, note: 'No confirmed folder pattern or insufficient eligible metadata' }
           : structure,
@@ -1978,7 +1961,7 @@ Respond strictly using this JSON schema:
         }
       };
 
-      const overallScore = Math.round((health.metadata.score + health.files.score + structureScorePct + dupesScorePct) / 4);
+      const overallScore = Math.round((health.metadata.score + structureScorePct + dupesScorePct) / 3);
 
       // Counts travel with the statuses so the UI can say *why* a metric is
       // amber rather than showing a bare word next to an icon.
@@ -1986,10 +1969,10 @@ Respond strictly using this JSON schema:
         success: true,
         health,
         overallScore,
-        totals: { books: totalBooks, completeMetadata, m4b: totalM4b, structureIssues, duplicates },
+        totals: { books: totalBooks, completeMetadata, m4b: 0, structureIssues, duplicates },
         // Named so the UI (and a future reader) can tell "we measured this and
         // it is fine" apart from "we did not measure this".
-        unmeasured: [...(structure.status === 'Unknown' ? ['structure'] : []), ...(totalM4b === 0 && totalBooks > 0 ? ['files'] : [])],
+        unmeasured: [...(structure.status === 'Unknown' ? ['structure'] : []), 'files'],
         generatedAt: Date.now(),
       });
     } catch (e: unknown) {

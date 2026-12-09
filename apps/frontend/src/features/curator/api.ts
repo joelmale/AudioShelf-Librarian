@@ -367,6 +367,7 @@ export interface EnrichmentQualityReport {
   examples: Array<{
     bookId: string;
     title: string;
+    lookupTitle?: string;
     providers: Record<string, 'ok' | 'not-found' | 'error'>;
     /** Notable first — see the backend docblock. */
     entities: Array<{ entity: string; kind: string; notable: boolean }>;
@@ -552,6 +553,19 @@ export interface RealignExecution {
   scanErrors: string[];
   historyBatchId: string | null;
 }
+
+export type LibraryAudioFormats =
+  | { status: 'checking'; checked: number; total: number | null }
+  | { status: 'failed' }
+  | {
+      status: 'ready';
+      total: number;
+      checkedAt: number;
+      formats: Array<{ extension: string; books: number }>;
+      mixed: number;
+      noAudio: number;
+      unavailable: number;
+    };
 
 export interface LibraryHealth {
   success: true;
@@ -835,6 +849,7 @@ export const api = {
   // That is why the Desk health panel never had data. acquisitionPipeline
   // always carried the prefix, which is what makes the rest an omission
   // rather than a convention.
+  libraryAudioFormats: () => http<LibraryAudioFormats>('/librarian/health/library/audio-formats'),
   libraryHealth: async () => parseLibraryHealth(await http<unknown>('/librarian/health/library')),
   downloadsQueue: () => http<DownloadsQueueResponse>('/librarian/downloads/queue'),
   acquisitionPipeline: () => http<AcquisitionPipeline>('/librarian/downloads/pipeline'),
@@ -1116,6 +1131,13 @@ export const useHealth = () =>
 // minute for as long as the Desk stayed open — a lot of load for a number that
 // moves when you import books, not when you blink. `retry: false` so a failure
 // surfaces as an error state instead of hammering the endpoint.
+export const useLibraryAudioFormats = () =>
+  useQuery({
+    queryKey: ['libraryAudioFormats'],
+    queryFn: api.libraryAudioFormats,
+    refetchInterval: (query) => query.state.status !== 'error' && query.state.data?.status === 'checking' ? 2000 : false,
+  });
+
 export const useLibraryHealth = () =>
   useQuery({
     queryKey: ['libraryHealth'],

@@ -481,3 +481,30 @@ describe('parseTitle — author inferred from the series anchor', () => {
     expect(p.author).toBeNull();
   });
 });
+
+describe('explicit audiobook narrator credits', () => {
+  it.each([
+    ['1980 City Primeval (Unabr) read by Frank Muller', 'City Primeval'],
+    ['1980 Gold Coast (Unabr) read by Frank Muller', 'Gold Coast'],
+    ['1982 Cat Chaser (Unabr) read by Frank Muller', 'Cat Chaser'],
+    ['1987 Bandits (Unabr) read by Frank Muller', 'Bandits'],
+    ['1988 Freaky Deaky (Unabr) read by Frank Muller', 'Freaky Deaky'],
+    ['1984 (Unabridged) narrated by Simon Prebble', '1984'],
+    ['2001: A Space Odyssey (narrated by Dick Hill)', '2001: A Space Odyssey'],
+  ])('normalizes %s without promoting the credit to author or year', (original, normalizedTitle) => {
+    expect(parseTitle(original, 'Elmore Leonard')).toMatchObject({
+      original, normalizedTitle, author: null, year: null,
+    });
+  });
+  it('keeps a year-leading lookup alternative and requires review before rewriting', () => {
+    const parse = parseTitle('1917 The Russian Revolution (Unabr) read by Frank Muller');
+    expect(parse.candidateTitles).toEqual(['The Russian Revolution', '1917 The Russian Revolution']);
+    expect(parse.confidence).toBe('low');
+    expect(parseTitle('1984 George Orwell (Unabr) read by Simon Prebble', 'George Orwell').normalizedTitle)
+      .toBe('1984 George Orwell');
+  });
+
+  it('preserves Read By when it has no audiobook-credit context', () => {
+    expect(parseTitle('Books Read By Famous People').normalizedTitle).toBe('Books Read By Famous People');
+  });
+});

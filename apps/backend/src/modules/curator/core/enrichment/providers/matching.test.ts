@@ -106,3 +106,12 @@ describe('candidateTitlesFor shelf annotations', () => {
     expect(candidateTitlesFor(titled('Revelation Space'))).toEqual(['Revelation Space']);
   });
 });
+
+it('tries the clean title before a stored parse that still includes the narrator', () => {
+  const title = '1980 City Primeval (Unabr) read by Frank Muller';
+  const book = {
+    id: 'city-primeval', title, author: 'Elmore Leonard',
+    titleParse: { original: title, normalizedTitle: title, candidateTitles: [title] },
+  } as Book;
+  expect(candidateTitlesFor(book).slice(0, 3)).toEqual(['City Primeval', '1980 City Primeval', title]);
+});
