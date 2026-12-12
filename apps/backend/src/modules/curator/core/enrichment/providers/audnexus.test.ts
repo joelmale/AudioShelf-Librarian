@@ -84,9 +84,21 @@ describe('audnexusProvider', () => {
     ]);
   });
 
-  // Audiobookshelf only populates `asin` when it matched an item against
-  // Audible, so an ASIN-only provider skipped every unmatched book. These now
-  // fall back to /books/search rather than giving up.
+  it.each(['NOREALASIN', '  NoRealAsin  '])('searches by title and author for placeholder %j', async (asin) => {
+    const title = 'The Ghost from the Grand Banks';
+    const author = 'Arthur C. Clarke';
+    const hit = { title, authors: [{ name: author }] };
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, [
+      { title, authors: [{ name: 'Another Author' }] },
+      hit,
+    ]));
+    const result = await audnexusProvider.lookup(makeBook({ asin, title, author }), fetchImpl);
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(fetchImpl.mock.calls[0][0]).toBe('https://api.audnex.us/books/search?q=The%20Ghost%20from%20the%20Grand%20Banks%20Arthur%20C.%20Clarke');
+    expect(result?.raw).toEqual(hit);
+  });
+
   it('falls back to search when the book has no asin', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse(200, [SEARCH_HIT]));
     const result = await audnexusProvider.lookup(makeBook({ asin: null }), fetchImpl as unknown as typeof fetch);
