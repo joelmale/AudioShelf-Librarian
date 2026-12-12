@@ -7,12 +7,8 @@
  * pattern as `recommendations.ts#verifyExternal` / `absClient.ts`).
  *
  * Contract:
- *  - No `book.asin` → fall back to `GET /books/search?q=` (title + author) and
- *    verify the hit before accepting it. Audiobookshelf only populates `asin`
- *    when it matched an item against Audible, so an ASIN-only provider silently
- *    skipped every unmatched book — including titles Audnexus knows perfectly
- *    well. `/books/search` returns `[]` for no match and 400 only for an empty
- *    `q`, so it maps cleanly onto the not-found/error split below.
+ *  - Missing ASIN, NOREALASIN placeholder, or unknown edition → search by
+ *    title and author and verify each hit before accepting it.
  *  - HTTP 404 → null (unknown ASIN; cached as 'not-found').
  *  - Any other non-2xx, a network failure, or a JSON parse failure → throw a
  *    typed AppError (cached as 'error' and retried sooner than 'not-found').
@@ -141,16 +137,16 @@ export const audnexusProvider: EnrichmentProvider = {
   },
 
   async lookup(book: Book, fetchImpl: typeof fetch): Promise<EnrichmentPayload | null> {
-    // 1. ASIN is definitionally the right edition — trusted verbatim.
+    // Imported metadata can use NOREALASIN as a ten-character placeholder.
     const asin = book.asin?.trim();
-    if (asin) {
+    if (asin && asin.toUpperCase() !== 'NOREALASIN') {
       const raw = await getJson<AudnexusBookResponse>(fetchImpl, `https://api.audnex.us/books/${asin}`, 'book');
       if (raw) return toPayload(raw);
     }
 
     if (!book.title) return null;
 
-    // 2. Search by title (+author), verifying each hit. Unlike the ASIN path
+    // Search by title (+author), verifying each hit. Unlike the ASIN path
     //    this can return the wrong book, so `matchesBook` gates every result.
     let lastError: unknown = null;
     let anySucceeded = false;
