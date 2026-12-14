@@ -419,6 +419,15 @@ describe("plan-only scan session routes", () => {
     expect(events[0]).toEqual({ progress: { phase: "inventory" } });
     expect(events.at(-1)).toEqual({ data: plan });
     expect(fs.existsSync(pack)).toBe(true);
+    const stale = await fetch(cleanup, {
+      method: "POST", headers: { Accept: "application/x-ndjson", "Content-Type": "application/json" },
+      body: JSON.stringify({ token: "0".repeat(64) }),
+    });
+    expect(stale.headers.get("content-type")).toContain("application/x-ndjson");
+    const messages = (await stale.text()).trim().split("\n").map(line => JSON.parse(line));
+    expect(messages[0]).toEqual({ progress: { phase: "inventory" } });
+    expect(messages.at(-1)).toMatchObject({ error: expect.any(String) });
+    expect(fs.existsSync(pack)).toBe(true);
     const archived = await post(cleanup, { token: plan.token });
     expect(archived.status).toBe(200);
     const { data: item } = await archived.json();

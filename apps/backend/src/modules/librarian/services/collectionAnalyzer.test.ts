@@ -36,6 +36,133 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe("collection analyzer", () => {
+  function longTracks() {
+    vi.mocked(parseBlob).mockImplementation(async blob => ({
+      common: JSON.parse(new TextDecoder().decode(await blob.slice().arrayBuffer())),
+      format: { duration: 1800, tagTypes: [], trackInfo: [] }, native: {}, quality: { warnings: [] },
+    }));
+  }
+
+  it("recovers disc and track numbers across a multi-disc narrated book without ID3 positions", async () => {
+    longTracks();
+    const album = "1976 - Interview With the Vampire (VC1 - read by Frank Muller)";
+    const folder = "Anne Rice (v3 2026)/" + album + "/";
+    for (const id of ["D02T01", "D01T02", "D01T01"]) {
+      write(folder + id + " - Interview With the Vampire.mp3", { album, artist: "Anne Rice Vampire Chronicles" });
+    }
+    const result = await analyzeCollection(root);
+    expect(result.unassigned).toEqual([]);
+    expect(result.candidates).toMatchObject([{ title: "Interview With the Vampire", author: "Anne Rice",
+      narrator: "Frank Muller", autoImportEligible: false, selectionEligible: true, requiresAllTracks: true }]);
+    expect(result.candidates[0].files.map(file => path.basename(file).slice(0, 6))).toEqual(["D01T01", "D01T02", "D02T01"]);
+  });
+
+  it.each([
+    ["Numbered", ["Numbered 1", "Numbered 2"]],
+    ["Tape", ["Tape 1a-denoised", "Tape 1b", "Tape 2a", "Tape 2b_denoised"]],
+    ["Catalog", ["54321_001_IN", "54321_002_P001", "54321_003_P001"]],
+    ["Sections", ["Part I", "Part II", "Part III"]],
+  ] as const)("proposes all %s tracks once, in physical order, for explicit confirmation", async (title, names) => {
+    longTracks();
+    const folder = title + " by A Writer (1993) Read by A Reader (v3 2026)";
+    const files = names.map(name => folder + "/" + name + ".mp3");
+    for (const file of [...files].reverse()) write(file, { album: title + " (1993) Unabr", artist: folder });
+    expect(await analyzeCollection(root)).toMatchObject({ unassigned: [], candidates: [{
+      title, author: "A Writer", narrator: "A Reader", files, selectionEligible: true, autoImportEligible: false,
+    }] });
+  });
+
+  it("keeps incomplete tape sides and conflicting position tags in review", async () => {
+    longTracks();
+    for (const [title, numbers] of Object.entries({
+      Gap: ["1a", "1b", "2b", "3a"], Missing: ["1a", "1b", "2a"], Repeated: ["1", "01"],
+      Discs: ["1", "3"], Order: ["1", "2"],
+    })) {
+      for (const n of numbers) {
+        const stem = title === "Discs" ? "D" + n + "T01 - Discs" : title + " " + n;
+        write(title + " by Author Read by Reader/" + stem + ".mp3", {
+          album: title, artist: "Author", track: title === "Order" ? { no: 3 - Number(n) } : undefined,
+        });
+      }
+    }
+    const preview = await analyzeCollection(root);
+    expect(preview.candidates).toHaveLength(5);
+    for (const book of preview.candidates) {
+      expect(book).toMatchObject({ autoImportEligible: false, selectionEligible: false, reviewReason: expect.any(String) });
+    }
+  });
+
+  it.each([
+    { artist: "Reader" }, { artist: "Another Author" }, { album: "Other Book" }, { album: "Book (Abridged)" },
+    { album: "Book read by Another Reader" }, { composer: ["Different Reader"] }, { track: { no: 1, of: 8 } },
+  ])("does not preselect a narrated sequence with conflicting metadata %j", async tags => {
+    longTracks();
+    for (const n of [1, 2]) write("Book by Author Read by Reader/Book " + n + ".mp3", {
+      album: "Book", artist: "Author", ...tags,
+    });
+    expect((await analyzeCollection(root)).candidates).toMatchObject([{ selectionEligible: false, autoImportEligible: false }]);
+  });
+
+  it("retains a numeric title unless the numbered filenames corroborate a release date", async () => {
+    longTracks();
+    for (const title of ["2001 A Space Odyssey", "1975 Swag"]) {
+      const album = title + " (Unabr) Read by Reader";
+      const base = title.endsWith("Swag") ? "Swag" : title;
+      for (const i of [1, 2]) write("Author/" + album + "/" + base + " " + i + ".mp3", { album, artist: "Author" });
+    }
+    const { candidates } = await analyzeCollection(root);
+    expect(candidates.map(c => c.title)).toEqual(["Swag", "2001 A Space Odyssey"]);
+  });
+
+  it("requires explicit book credits to agree, while letting chapters have individual names", async () => {
+    longTracks();
+    for (const album of ["Novel", "Conflict", "Wrong Reader"]) {
+      for (const i of [1, 2]) write(album + " by Writer Read by Reader/0" + i + " Chapter.mp3", {
+        album, artist: "Writer", track: { no: i, of: 2 },
+        title: album === "Conflict" ? "Another title by Someone Else"
+          : album === "Wrong Reader" ? "Wrong Reader by Writer Read by Another Reader" : "An ordinary chapter " + i,
+      });
+    }
+    expect((await analyzeCollection(root)).candidates.filter(c => c.selectionEligible).map(c => c.title)).toEqual(["Novel"]);
+  });
+
+  it("recognizes dated releases in one versioned author pack while preserving titles containing a year", async () => {
+    for (const name of ["1995 Novel", "1996 Another", "2001 A Space Odyssey", "2010 Odyssey Two"]) {
+      const file = name.startsWith("2001") ? "2001 A Space Odyssey 1" : "Chapter 01";
+      write("Writer (v3 2026)/" + name + " (read by Reader)/" + file + ".mp3",
+        { artist: "Writer", album: name.startsWith("2010") ? name : undefined });
+    }
+    expect((await analyzeCollection(root)).candidates.map(c => c.title)).toEqual(["Novel", "Another", "2001 A Space Odyssey", "2010 Odyssey Two"]);
+  });
+
+  it("keeps sibling editions separate and out of bulk selection", async () => {
+    longTracks();
+    for (const edition of ["Unabr", "Abr"]) {
+      for (const i of [1, 2]) write("Novel by Author " + edition + " Read by Reader/Novel " + i + ".mp3",
+        { album: "Novel " + edition, artist: "Author" });
+    }
+    const { candidates } = await analyzeCollection(root);
+    expect(candidates.map(c => c.title).sort()).toEqual(["Novel", "Novel (Abridged)"]);
+    expect(candidates.every(c => !c.selectionEligible && c.files.length === 2)).toBe(true);
+  });
+
+  it("distinguishes a numbered anthology from individually credited stories", async () => {
+    const album = "Stories by Contributors (Read by Reader)";
+    for (const name of ["Stand By Me by Stephen King", "The Second by Writer Two 1", "The Second by Writer Two 2"]) {
+      write(album + "/" + name + ".mp3", { album: "Stories", artist: album });
+    }
+    const pack = "1992 - Tales (2 short stories) Read by Reader";
+    for (const name of ["00 Introduction", "01 Short 1a", "01 Short 1b", "02 Second", "03 Notes"]) {
+      write(pack + "/" + name + ".mp3", { album: name.startsWith("01") ? "Short (Part of Tales)" : pack, artist: "Author" });
+    }
+    const { candidates, unassigned } = await analyzeCollection(root);
+    expect(unassigned).toEqual([]);
+    expect(candidates.map(c => [c.title, c.author, c.files.length])).toEqual([
+      ["Tales (2 short stories)", "Author", 5], ["Stand By Me", "Stephen King", 1], ["The Second", "Writer Two", 2],
+    ]);
+    expect(candidates.every(c => !c.selectionEligible && !c.autoImportEligible && c.reviewReason)).toBe(true);
+  });
+
   it.each([
     ["Nursery Crime", ["01 - The Big Over Easy", "02 - The Fourth Bear"]],
     ["Thursday Next", [

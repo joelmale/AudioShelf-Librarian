@@ -225,8 +225,10 @@ export class InboxArchive {
     return result;
   }
 
-  async archive(input: string, title: string, token: string, bindSource?: (source: string) => void) {
-    const preview = await this.preview(input, title);
+  async archive(input: string, title: string, token: string, bindSource?: (source: string) => void,
+    signal?: AbortSignal, onAudioProgress?: (processed: number, total: number) => void) {
+    const preview = await this.preview(input, title, signal, onAudioProgress);
+    signal?.throwIfAborted();
     if (!preview.token || preview.token !== token) {
       throw new CollectionConflict(preview.blockers[0] ?? "The inbox source changed. Refresh the cleanup preview.");
     }
@@ -248,9 +250,10 @@ export class InboxArchive {
     await syncDirectory(entry);
     await syncDirectory(root);
     await syncDirectory(inbox);
-    if ((await inventory(source)).fingerprint !== token || await exists(payload)) {
+    if ((await inventory(source, undefined, signal)).fingerprint !== token || await exists(payload)) {
       throw new CollectionConflict("The inbox source or archive changed. Refresh the cleanup preview.");
     }
+    signal?.throwIfAborted();
     bindSource?.(source);
     await fs.rename(await exact(source, inbox), await exact(payload, inbox, false));
     return this.publicItem(item);

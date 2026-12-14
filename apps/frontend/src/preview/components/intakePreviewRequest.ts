@@ -4,8 +4,12 @@ export type PreviewProgress =
   | { phase: "library" | "inventory" }
   | { phase: "audio" | "books"; processed: number; total: number };
 
-export async function requestIntakePreview<T>(url: string, signal: AbortSignal, label: string, onProgress: (progress: PreviewProgress) => void) {
-  const response = await fetch(url, { signal, headers: { Accept: previewStreamType } });
+export async function requestIntakePreview<T>(url: string, signal: AbortSignal, label: string,
+  onProgress: (progress: PreviewProgress) => void, archive?: { token: string }) {
+  const response = await fetch(url, {
+    signal, headers: { Accept: previewStreamType, ...(archive && { "Content-Type": "application/json" }) },
+    ...(archive && { method: "POST", body: JSON.stringify(archive) }),
+  });
   if (response.ok && response.headers.get("content-type")?.startsWith(previewStreamType) && response.body) {
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = "";
