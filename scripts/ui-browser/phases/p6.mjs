@@ -9,13 +9,19 @@
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { assert, installFixtures as installCoreFixtures, newReport } from "../core.mjs";
-
-const installFixtures = (context, origin, report) => installCoreFixtures(context, origin, report, fixture);
+import { assert, installFixtures as installCoreFixtures, json, newReport, verifyRequestSafety } from "../core.mjs";
 import {
   SUCCESSFUL_BESTSELLERS_RESPONSE,
 } from "../../fixtures/ui-simplification/bestsellers.mjs";
 import { P1_SETTINGS } from "../../fixtures/ui-simplification/p1.mjs";
+import {
+  sampleAttention, sampleCandidateId, sampleChartTitle, sampleImportOutcome,
+  sampleListing, sampleListingPath, sampleReleasePath, sampleTitle,
+} from "../product-cases.mjs";
+
+function installFixtures(context, origin, report) {
+  return installCoreFixtures(context, origin, report, createP6Fixture("baseline", origin));
+}
 
 const viewports = [
   { label: "390x844", width: 390, height: 844, isMobile: true },
@@ -37,15 +43,26 @@ const FIXTURE_BOOKS = Array.from({ length: 50 }, (_, i) => ({
   hasCover: false,
   status: "ready",
 }));
+const legacyBook = { ...FIXTURE_BOOKS[0], id: "shelf/Book #1", title: "Legacy bookmark sample" };
 
 const FIXTURE_COLLECTIONS = [
   { id: 1, name: "Staff Picks", theme: "favorites", status: "approved", books: FIXTURE_BOOKS.slice(0, 3), createdAt: Date.now() },
   { id: 2, name: "Summer Sci-Fi", theme: "scifi", status: "proposed", books: FIXTURE_BOOKS.slice(3, 6), createdAt: Date.now() },
 ];
 
+const FIXTURE_HISTORY = [{
+  id: "sample-history",
+  timestamp: new Date().toISOString(),
+  actions: ["The Amber Archive", "The Glass Almanac"].map(title => ({
+    action_type: "move", executed: true, success: true,
+    book: { title },
+    target_path: `/synthetic/library/${title}`,
+  })),
+}];
+
 const FIXTURE_ACTIVITY = {
   success: true,
-  needsAttention: [],
+  needsAttention: sampleAttention,
   inProgress: [
     {
       id: "acq_1",
@@ -70,7 +87,7 @@ const FIXTURE_ACTIVITY = {
       updatedAt: Date.now() - 3600000,
     },
   ],
-  counts: { needsAttention: 0, inProgress: 1, completed: 1 },
+  counts: { needsAttention: sampleAttention.length, inProgress: 1, completed: 1 },
   providers: { operations: "ok", encodes: "ok", ingest: "ok", torrents: "ok" },
   generatedAt: Date.now(),
   retentionWindowMs: 86400000,
@@ -79,10 +96,9 @@ const FIXTURE_ACTIVITY = {
 const FIXTURE_ACQUISITIONS = [
   {
     id: "acq_1",
-    candidateId: "cand_apple_12345",
     editionTitle: "Project Hail Mary (Unabridged)",
     status: "downloading",
-    progress: 65,
+    progress: 0.65,
     source: "audiobookbay",
     torrentHash: "0123456789abcdef0123456789abcdef01234567",
     createdAt: Date.now() - 600000,
@@ -93,15 +109,15 @@ const FIXTURE_ACQUISITIONS = [
 const SAVED_ENTRIES = [
   {
     candidate: {
-      id: "cand_apple_12345",
+      id: sampleCandidateId,
       source: "audible",
-      title: "Project Hail Mary",
-      author: "Andy Weir",
+      title: sampleTitle,
+      author: "A. Fixture",
       coverUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='100' height='100'%3E%3Crect fill='%23333' width='100' height='100'/%3E%3C/svg%3E",
-      description: "A lone astronaut must save the earth from disaster.",
+      description: "A deliberately synthetic signal crosses five charts.",
     },
     intent: {
-      candidateId: "cand_apple_12345",
+      candidateId: sampleCandidateId,
       actorId: "internal",
       intent: "want",
       revision: 1,
@@ -160,7 +176,151 @@ const COLLECTION_IMPORTED = {
 };
 const ARCHIVED_COLLECTION = { id: "nursery-archive", title: "Nursery Crime", archivedAt: "2026-11-27T01:00:00Z", audioFiles: 3, otherFiles: 1 };
 
-function fixture(pathname, search = "", method = "GET") {
+const samplePack = Array.from({ length: 10 }, (_, index) => ({
+  id: `volume-${index + 1}`, title: `Volume ${index + 1}`, author: "Sample Author",
+  files: [`volume-${index + 1}.m4b`], extras: [], evidence: ["Individual volume"],
+}));
+const partialPreview = {
+  ...COLLECTION_PREVIEW,
+  candidates: samplePack,
+  progress: samplePack.map((book, index) => ({
+    ...book, state: index < 8 ? "imported" : index === 8 ? "failed" : "held",
+    message: index < 8 ? undefined : index === 8 ? "Temporary move failure" : "Source changed. Review before importing.",
+  })),
+  counts: { imported: 8, held: 1, failed: 1, remaining: 2 },
+};
+
+function readRequestBody(rawBody) {
+  try {
+    return JSON.parse(rawBody);
+  } catch {
+    return null;
+  }
+}
+
+export function createP6Fixture(scenario, origin) {
+  const hasListing = ["listing-delayed", "listing-available"].includes(scenario);
+  let verified = scenario === "listing-available";
+  let listingChecks = 0;
+  let collection = scenario === "partial-pack" ? partialPreview : COLLECTION_PREVIEW;
+  let requested;
+  return function fixture(pathname, search = "", method = "GET", rawBody = null) {
+    if (pathname === "/api/librarian/intake/sample-listing/recheck-listing" && method === "POST" && hasListing) {
+      verified ||= ++listingChecks >= 2;
+      return { success: true, data: sampleImportOutcome(verified, origin) };
+    }
+    if (pathname === "/api/librarian/collections/nursery-crime" && method === "POST") {
+      const body = readRequestBody(rawBody);
+      if (body?.fingerprint === collection.fingerprint && body.mode === "clear" &&
+          collection === COLLECTION_PREVIEW && JSON.stringify(body.candidateIds) === '["bear"]') {
+        collection = COLLECTION_IMPORTED;
+        return { data: { operationId: "collection-progress" } };
+      }
+      if (body?.fingerprint !== collection.fingerprint || !Array.isArray(body.groups) || !body.groups.length) return undefined;
+      if (scenario === "partial-pack") {
+        const [retry] = body.groups;
+        const failed = collection.progress.find(book => book.state === "failed");
+        if (!failed || body.groups.length !== 1 || retry?.title !== failed.title || retry.author !== failed.author ||
+          JSON.stringify(retry.files) !== JSON.stringify(failed.files)) return undefined;
+        collection = {
+          ...collection,
+          progress: collection.progress.map(book => book === failed ? { ...book, state: "imported", message: undefined } : book),
+          counts: { imported: 9, held: 1, failed: 0, remaining: 1 },
+        };
+        return { data: { operationId: "collection-progress" } };
+      }
+      const available = new Set(collection.candidates.flatMap(candidate => candidate.files));
+      for (const item of collection.progress) item.files.forEach(file => available.delete(file));
+      const approved = [];
+      for (const group of body.groups) {
+        if (!group?.title || !group.author || !Array.isArray(group.files) || !group.files.length) return undefined;
+        if (!group.files.every(file => available.delete(file))) return undefined;
+        approved.push({ id: `sample-import-${collection.progress.length + approved.length + 1}`, ...group, state: "imported" });
+      }
+      const progress = [...collection.progress, ...approved];
+      collection = { ...collection, progress, counts: {
+        imported: progress.length, held: 0, failed: 0,
+        remaining: collection.candidates.filter(candidate => candidate.files.some(file => available.has(file))).length,
+      } };
+      return { data: { operationId: "collection-progress" } };
+    }
+    if (pathname === "/api/librarian/download" && method === "POST") {
+      const body = readRequestBody(rawBody);
+      if (body?.bookUrl !== sampleReleasePath || body.candidateId !== sampleCandidateId) return undefined;
+      const duplicate = Boolean(requested);
+      requested ??= {
+        ...FIXTURE_ACQUISITIONS[0], id: "sample-request", candidateId: sampleCandidateId, editionTitle: sampleTitle,
+      };
+      return { success: true, duplicate, acquisition: requested };
+    }
+    if (pathname === "/api/candidates/intent" && method === "POST") {
+      return { success: true, changed: true, intent: { candidateId: sampleCandidateId, intent: "want", revision: 2 } };
+    }
+    if (pathname === "/api/candidates/intent/undo" && method === "POST") {
+      return { success: true, changed: true, previousIntent: "want", intent: null };
+    }
+    if (method === "POST" && [
+      "/api/librarian/collections/nursery-crime/decisions",
+      "/api/librarian/collections/nursery-crime/cleanup",
+      "/api/librarian/inbox/archive/nursery-archive/restore",
+    ].includes(pathname)) return baseFixture(pathname, search, method);
+    if (method !== "GET") return undefined;
+    if (pathname === "/api/librarian/search" && requested && new URLSearchParams(search).get("candidateId") === requested.candidateId) {
+      const result = baseFixture(pathname, search);
+      return { ...result, results: result.results.map(row => ({ ...row, pendingId: requested.id })) };
+    }
+    if (pathname === "/api/librarian/collections/nursery-crime") return { data: collection };
+    if (pathname === "/api/librarian/collections/nursery-crime/imports/collection-progress") {
+      return { data: { state: "complete", preview: collection } };
+    }
+    if (pathname === "/health" && ["listing-delayed", "standalone"].includes(scenario)) {
+      return { ...fixtureHealth, absConnected: false };
+    }
+    if (pathname === "/api/activity" || pathname === "/api/activity/feed") {
+      const completed = hasListing ? [...FIXTURE_ACTIVITY.completed, sampleListing(verified, origin)]
+        : scenario === "standalone" ? [{ ...sampleListing(false, origin), importOutcome: { listing: "standalone", label: "Imported" } }]
+        : FIXTURE_ACTIVITY.completed;
+      const inProgress = requested ? [...FIXTURE_ACTIVITY.inProgress, {
+        ...FIXTURE_ACTIVITY.inProgress[0], id: requested.id, rawId: requested.id, title: requested.editionTitle,
+      }] : FIXTURE_ACTIVITY.inProgress;
+      return { ...FIXTURE_ACTIVITY, completed, inProgress,
+        counts: { ...FIXTURE_ACTIVITY.counts, completed: completed.length, inProgress: inProgress.length } };
+    }
+    if (pathname.startsWith("/api/activity/entities/")) {
+      const id = decodeURIComponent(pathname.slice("/api/activity/entities/".length));
+      const listing = hasListing ? sampleListing(verified, origin) : null;
+      const item = [...sampleAttention, ...FIXTURE_ACTIVITY.inProgress, ...FIXTURE_ACTIVITY.completed, listing].find(entry => entry?.id === id);
+      if (item) return { success: true, found: true, entity: item };
+    }
+    if (pathname.startsWith("/api/librarian/ingest/items/") && pathname.endsWith("/review")) {
+      const id = decodeURIComponent(pathname.slice("/api/librarian/ingest/items/".length, -"/review".length));
+      const hold = sampleAttention.find(item => item.rawId === id && item.entityType === "ingest_item");
+      if (hold) return { success: true, data: {
+        id, title: hold.title, reason: hold.subtitle, source: `/synthetic/inbox/${hold.title}`,
+        target: `/synthetic/library/${hold.title}`, canImport: id === "sample-hold-1",
+        collection: false, duplicate: id === "sample-hold-1",
+      } };
+    }
+    if (pathname === "/api/librarian/acquisitions") {
+      return { success: true, data: requested ? [...FIXTURE_ACQUISITIONS, requested] : FIXTURE_ACQUISITIONS };
+    }
+    if (pathname === `/api/librarian/acquisitions/by-candidate/${sampleCandidateId}`) {
+      if (hasListing) return { success: true, data: {
+        ...FIXTURE_ACQUISITIONS[0], id: "sample-listing", candidateId: sampleCandidateId,
+        editionTitle: sampleTitle, status: "shelved", importOutcome: sampleImportOutcome(verified, origin),
+      } };
+      return { success: true, data: requested ?? null };
+    }
+    if (pathname === "/api/librarian/acquisitions/by-candidate/cand_audible_67890") return { success: true, data: null };
+    if (pathname === "/api/librarian/acquisitions/acq_1") return { success: true, data: FIXTURE_ACQUISITIONS[0] };
+    if (pathname === "/api/librarian/acquisitions/sample-request" && requested) return { success: true, data: requested };
+    return baseFixture(pathname, search, method);
+  };
+}
+
+const fixtureHealth = { absConnected: true, version: "1.1.0", dbWritable: true };
+
+function baseFixture(pathname, search, method = "GET") {
   if (pathname === "/api/librarian/inbox" && method === "GET") {
     return { data: { path: "/inbox", partial: false, systemItems: ["@eaDir", ".DS_Store"], rows: [
       { name: "Nursery Crime", collectionId: "nursery-crime", kind: "directory", layout: "collection", audioFiles: 3, otherFiles: 1, partial: false, status: "review", pendingAudioFiles: 3 },
@@ -168,15 +328,9 @@ function fixture(pathname, search = "", method = "GET") {
       { name: "A new audiobook.m4b", kind: "file", audioFiles: 1, otherFiles: 0, partial: false, status: "waiting" },
     ] } };
   }
-  if (pathname === "/api/librarian/collections" && method === "GET") {
+
+  if (pathname === "/api/librarian/collections") {
     return { data: [{ id: "nursery-crime", title: "Nursery Crime" }] };
-  }
-  if (pathname === "/api/librarian/collections/nursery-crime") {
-    if (method === "GET") return { data: COLLECTION_PREVIEW };
-    if (method === "POST") return { data: { operationId: "collection-progress" } };
-  }
-  if (pathname === "/api/librarian/collections/nursery-crime/imports/collection-progress" && method === "GET") {
-    return { data: { state: "complete", preview: COLLECTION_IMPORTED } };
   }
   if (pathname === "/api/librarian/collections/nursery-crime/decisions" && method === "POST") {
     return { data: { ...COLLECTION_IMPORTED, resolvedDuplicates: [COLLECTION_CANDIDATES[0]], counts: { ...COLLECTION_IMPORTED.counts, remaining: 0 } } };
@@ -188,14 +342,22 @@ function fixture(pathname, search = "", method = "GET") {
   }
   if (pathname === "/api/librarian/inbox/archive" && method === "GET") return { data: [ARCHIVED_COLLECTION] };
   if (pathname === "/api/librarian/inbox/archive/nursery-archive/restore" && method === "POST") return { data: { restored: true } };
-  if (pathname === "/health") return { absConnected: true, version: "1.1.0", dbWritable: true };
-  if (pathname === "/api/librarian/bestsellers") return SUCCESSFUL_BESTSELLERS_RESPONSE;
+  if (pathname === "/health") return fixtureHealth;
+  if (pathname === "/api/librarian/bestsellers") {
+    const response = structuredClone(SUCCESSFUL_BESTSELLERS_RESPONSE);
+    for (const list of Object.values(response.results)) {
+      for (const book of list) {
+        if (book.title === sampleChartTitle || book.title === sampleTitle) book.id = sampleCandidateId;
+      }
+    }
+    return response;
+  }
   if (pathname === "/api/system/settings") return { success: true, data: P1_SETTINGS };
   if (pathname === "/api/system/settings/history") return { success: true, data: [] };
   if (pathname === "/api/operations") return [];
   if (pathname === "/api/librarian/jobs") return { success: true, data: [] };
+  if (pathname === "/api/librarian/scan/history") return { success: true, data: FIXTURE_HISTORY };
   if (pathname === "/api/librarian/downloads/queue" || pathname === "/api/encode/queue" || pathname === "/api/encode/history" || pathname === "/api/log" || pathname === "/api/logs/actions") return [];
-  if (pathname === "/api/librarian/downloads/pipeline") return { downloading: [], processing: [], requiresInput: [], shelved24h: [] };
   if (pathname === "/api/tags/stats") return { totalBooks: 50, taggedBooks: 50, untaggedBooks: 0, vocabularySize: 5, avgTagTokens: null };
   if (pathname === "/api/readiness") return { status: "ready" };
   if (pathname === "/api/collections") return FIXTURE_COLLECTIONS;
@@ -207,7 +369,7 @@ function fixture(pathname, search = "", method = "GET") {
   // P3 candidates & intents
   if (pathname === "/api/candidates/intents") {
     return {
-      cand_apple_12345: { candidateId: "cand_apple_12345", actorId: "internal", intent: "want", revision: 1, updatedAt: Date.now() },
+      [sampleCandidateId]: { candidateId: sampleCandidateId, actorId: "internal", intent: "want", revision: 1, updatedAt: Date.now() },
       cand_audible_67890: { candidateId: "cand_audible_67890", actorId: "internal", intent: "later", revision: 1, updatedAt: Date.now() },
     };
   }
@@ -217,25 +379,6 @@ function fixture(pathname, search = "", method = "GET") {
       { source: "audible", status: "ready", itemCount: 20, lastSuccessAt: Date.now() },
       { source: "apple", status: "ready", itemCount: 10, lastSuccessAt: Date.now() },
     ];
-  }
-  if (pathname === "/api/candidates/intent") {
-    return { success: true, changed: true, intent: { candidateId: "cand_apple_12345", intent: "want", revision: 2 } };
-  }
-  if (pathname === "/api/candidates/intent/undo") {
-    return { success: true, changed: true, previousIntent: "want", intent: null };
-  }
-
-  // P4 & P5 activity and acquisitions
-  if (pathname === "/api/activity" || pathname === "/api/activity/feed") return FIXTURE_ACTIVITY;
-  if (pathname === "/api/librarian/acquisitions") return FIXTURE_ACQUISITIONS;
-  if (pathname.startsWith("/api/librarian/acquisitions/by-candidate/")) {
-    return FIXTURE_ACQUISITIONS[0];
-  }
-  if (pathname.startsWith("/api/librarian/acquisitions/")) {
-    return FIXTURE_ACQUISITIONS[0];
-  }
-  if (pathname === "/api/librarian/download") {
-    return { success: true, acquisition: FIXTURE_ACQUISITIONS[0] };
   }
   if (pathname === "/api/system/logs") return [];
 
@@ -249,7 +392,8 @@ function fixture(pathname, search = "", method = "GET") {
         {
           id: "res-1",
           title: `Result for ${q}`,
-          author: "Search Result Author",
+          author: "A. Fixture",
+          url: sampleReleasePath,
           source: "AudiobookBay",
           infoHash: "0123456789abcdef0123456789abcdef01234567",
           size: "500 MB",
@@ -281,20 +425,20 @@ function fixture(pathname, search = "", method = "GET") {
 
   if (pathname.startsWith("/api/books/")) {
     const id = decodeURIComponent(pathname.replace("/api/books/", ""));
-    const book = FIXTURE_BOOKS.find(b => b.id === id) ?? FIXTURE_BOOKS[0];
-    return book;
+    return id === legacyBook.id ? legacyBook : FIXTURE_BOOKS.find(b => b.id === id);
   }
 
   return undefined;
 }
 
 
-async function auditJourneys(page, origin, viewport, report) {
+async function auditJourneys(page, origin, viewport, report, outputDir) {
   const log = msg => report.assertions.push(`[${viewport.label}] ${msg}`);
 
   // 1. /discover/charts
   await page.goto(`${origin}/discover/charts`, { waitUntil: "networkidle" });
-  await page.getByRole("heading", { name: /Top Bestsellers/i }).waitFor();
+  await expectChartsHeading(page);
+  await page.getByText(sampleChartTitle, { exact: true }).first().waitFor();
   const firstCard = page.locator(".bestseller-card").first();
   await firstCard.waitFor();
   const cardBox = await firstCard.boundingBox();
@@ -303,6 +447,7 @@ async function auditJourneys(page, origin, viewport, report) {
     assert(cardBox.y < viewport.height, `Mobile fold: card top (${cardBox.y}px) is below fold (${viewport.height}px)`);
     log("Verified mobile fold: Candidate #1 visible without scrolling");
   }
+  await page.screenshot({ path: join(outputDir, "screenshots", `${viewport.label}-charts.png`) });
 
   // 2. /discover/saved
   await page.goto(`${origin}/discover/saved`, { waitUntil: "networkidle" });
@@ -312,6 +457,33 @@ async function auditJourneys(page, origin, viewport, report) {
   const count = await savedItems.count();
   assert(count >= 1, `Expected at least 1 saved candidate, found ${count}`);
   log(`Verified Saved candidates view: ${count} candidates rendered with intent badges`);
+  assert(await savedItems.evaluateAll(cards => cards.every(card => {
+    const bounds = card.getBoundingClientRect();
+    return [...card.querySelectorAll(".saved-card-footer button, .saved-card-footer a")].every(control => {
+      const rect = control.getBoundingClientRect();
+      return rect.left >= bounds.left && rect.right <= bounds.right && rect.bottom <= bounds.bottom;
+    });
+  })), "Saved actions must stay inside their own card");
+  const sampleCard = savedItems.filter({ hasText: sampleTitle });
+  await sampleCard.getByRole("button", { name: "Find", exact: true }).click();
+  await page.waitForURL(url => url.pathname === "/discover/search" && url.searchParams.get("candidateId") === sampleCandidateId);
+  const submission = page.waitForRequest(request => request.method() === "POST" && new URL(request.url()).pathname === "/api/librarian/download");
+  await page.getByRole("button", { name: "Download via qBittorrent" }).click();
+  const submitted = (await submission).postDataJSON();
+  assert(submitted.bookUrl === sampleReleasePath && submitted.candidateId === sampleCandidateId && submitted.editionTitle.includes(sampleTitle),
+    "Saved request must preserve the selected release and candidate");
+  await page.getByRole("button", { name: "Download sent" }).waitFor();
+  await page.reload();
+  await page.getByRole("link", { name: "View request", exact: true }).waitFor();
+  assert(await page.getByRole("button", { name: "Download via qBittorrent" }).count() === 0,
+    "A pending request must survive reload without inviting a second submission");
+  await page.goto(origin + "/discover/charts");
+  await page.locator(".bestseller-card__search").filter({ hasText: sampleChartTitle }).first().click({ timeout: 8000 });
+  await page.waitForURL(url => url.pathname === "/discover/search" && url.searchParams.get("candidateId") === sampleCandidateId, { timeout: 8000 });
+  await page.getByRole("link", { name: "View request", exact: true }).waitFor({ timeout: 8000 });
+  assert(await page.getByRole("button", { name: "Download via qBittorrent" }).count() === 0,
+    "Charts and Saved must show the same pending request");
+  log("Verified pending Saved request after reload and re-entry through Charts");
 
   // 3. /library/books
   await page.goto(`${origin}/library/books`, { waitUntil: "networkidle" });
@@ -321,10 +493,14 @@ async function auditJourneys(page, origin, viewport, report) {
   // 4. /activity
   await page.goto(`${origin}/activity`, { waitUntil: "networkidle" });
   await page.getByRole("heading", { name: "Downloads and processing" }).waitFor();
+  await showActivityFeed(page);
+  for (const { title } of sampleAttention) await page.getByRole("heading", { name: title, exact: true }).waitFor();
+  await page.getByRole("heading", { name: sampleTitle, exact: true }).waitFor();
   log("Verified Activity navigation and status feed");
 
   // 5. /ask
   await page.goto(`${origin}/ask`, { waitUntil: "networkidle" });
+  await page.getByRole("heading", { name: "Find your next listen" }).waitFor();
   log("Verified Ask librarian navigation");
 
   // 6. Legacy redirect: /desk -> /ask
@@ -332,6 +508,46 @@ async function auditJourneys(page, origin, viewport, report) {
   const finalUrl = new URL(page.url());
   assert(finalUrl.pathname === "/ask", `Expected /desk to redirect to /ask, got ${finalUrl.pathname}`);
   log("Verified legacy /desk redirect to /ask");
+}
+
+async function showActivityFeed(page) {
+  const operationsTab = page.getByRole("button", { name: /^All Operations/ });
+  if (await operationsTab.isVisible()) await operationsTab.click();
+}
+
+const chartsHeading = page => page.getByRole("heading", { name: /Top Bestsellers/i });
+
+async function expectChartsHeading(page, timeout = 8_000) {
+  try {
+    await chartsHeading(page).waitFor({ timeout });
+  } catch (error) {
+    throw new Error("Visible Charts label no longer matches the required heading", { cause: error });
+  }
+}
+
+async function probeP6Failure(browser, origin, outputDir, probe) {
+  const report = newReport("p6-negative");
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    await installFixtures(context, origin, report);
+    const page = await context.newPage();
+    await page.goto(`${origin}/discover/charts`, { waitUntil: "networkidle" });
+    await chartsHeading(page).waitFor({ timeout: 8_000 });
+    if (probe === "visible-label") {
+      await chartsHeading(page).evaluate(element => { element.textContent = "Unexpected label"; });
+      await page.getByRole("heading", { name: "Unexpected label", exact: true }).waitFor();
+      await expectChartsHeading(page, 500);
+    } else {
+      await page.evaluate(() => fetch("/api/__undeclared_preview_probe").catch(() => undefined));
+    }
+    verifyRequestSafety(report);
+  } catch (error) {
+    report.failures.push(error.message);
+    throw error;
+  } finally {
+    await context.close();
+    await writeFile(join(outputDir, "report.json"), JSON.stringify(report, null, 2));
+  }
 }
 
 /**
@@ -382,23 +598,176 @@ async function auditCollectionReview(page, origin, report, outputDir) {
   report.assertions.push("Intake imports only approved books, saves duplicate decisions separately, and archives and restores the resolved source");
 }
 
+async function auditManualPreview(browser, origin, report, viewport) {
+  const { openPreview } = await import("../preview.mjs");
+  const { context, page, verify } = await openPreview(browser, origin, viewport);
+  const controls = () => page.getByText("Sample data · Preview controls", { exact: true }).click();
+  const switchTo = async (scenario) => {
+    await controls();
+    await Promise.all([
+      page.waitForEvent("domcontentloaded"),
+      page.getByLabel("Scenario", { exact: true }).selectOption(scenario),
+    ]);
+  };
+  try {
+    await page.goto(origin + "/scout/intake");
+    await switchTo("partial-pack");
+    await page.getByRole("button", { name: "Review Nursery Crime", exact: true }).click();
+    await page.getByRole("status").filter({ hasText: /8 Imported\s*1 held · 1 failed · 2 remaining/ }).waitFor();
+    await page.getByRole("button", { name: "Retry Volume 9", exact: true }).click();
+    const afterRetry = page.getByRole("status").filter({ hasText: /9 Imported\s*1 held · 0 failed · 1 remaining/ });
+    await afterRetry.waitFor();
+    await page.reload();
+    await page.getByRole("button", { name: "Review Nursery Crime", exact: true }).click();
+    await afterRetry.waitFor();
+    report.assertions.push("Ten-book pack retains the eight earlier imports, successful retry and outstanding hold after reload");
+    await page.goto(origin + "/activity");
+    await switchTo("standalone");
+    await page.getByText("Imported", { exact: true }).waitFor();
+    assert(await page.getByRole("button", { name: "Check again" }).count() === 0, "Standalone imports need no ABS action");
+    await switchTo("listing-delayed");
+    await page.getByRole("heading", { name: "Downloads and processing" }).waitFor();
+    await showActivityFeed(page);
+    await page.getByText("Imported · listing unconfirmed", { exact: true }).waitFor();
+    const recheck = page.getByRole("button", { name: "Check again", exact: true });
+    assert(await page.getByRole("link", { name: "Open in Audiobookshelf" }).count() === 0, "Unconfirmed imports must not link to Audiobookshelf");
+    const isCheck = request => request.method() === "POST" && new URL(request.url()).pathname === "/api/librarian/intake/sample-listing/recheck-listing";
+    const actions = [];
+    page.on("request", request => {
+      if (request.method() === "POST") actions.push(new URL(request.url()).pathname);
+    });
+    const firstCheck = await Promise.all([page.waitForResponse(response => isCheck(response.request())), recheck.click()]);
+    assert((await firstCheck[0].json()).data.listing === "unconfirmed", "First recheck should allow an unresolved listing");
+    await recheck.click();
+    const verifiedLink = page.getByRole("link", { name: "Open in Audiobookshelf", exact: true });
+    await verifiedLink.waitFor();
+    assert(await verifiedLink.getAttribute("href") === origin + sampleListingPath, "Activity should point to the verified Audiobookshelf book");
+    const popupPromise = page.waitForEvent("popup");
+    await verifiedLink.click();
+    const popup = await popupPromise;
+    await popup.getByRole("heading", { name: sampleTitle, exact: true }).waitFor();
+    await popup.close();
+    await page.goto(origin + "/discover/saved");
+    const savedCard = page.locator(".saved-candidate-card").filter({ hasText: sampleTitle });
+    await savedCard.getByText("Listed in Audiobookshelf", { exact: true }).waitFor();
+    assert(await savedCard.getByRole("link", { name: "Open in Audiobookshelf" }).getAttribute("href") === origin + sampleListingPath,
+      "Saved and Activity must share the verified listing");
+    assert(actions.length === 2 && actions.every(path => path === "/api/librarian/intake/sample-listing/recheck-listing"),
+      "The browser should only send listing rechecks after a completed import");
+    await switchTo("listing-available");
+    await controls();
+    await page.getByRole("link", { name: "Open sample Audiobookshelf book" }).click();
+    await page.getByRole("heading", { name: sampleTitle, exact: true }).waitFor();
+    await controls();
+    await page.getByRole("button", { name: "Reset sample" }).click();
+    await expectChartsHeading(page);
+    await page.goto(origin + "/discover/saved");
+    await page.locator(".saved-candidate-card").filter({ hasText: sampleTitle }).getByRole("button", { name: "Find", exact: true }).waitFor();
+    report.assertions.push("Preview loads a partial pack and resets to the original sample");
+    report.assertions.push("Two listing rechecks update both Activity and Saved, link to the verified book and do not resubmit the import");
+  } finally {
+    await context.close();
+    verify();
+  }
+}
+
+async function auditRecoveryAndBookmarks(page, origin, report) {
+  const card = title => page.locator(".v2-activity-card").filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  const mutations = [];
+  const apiRequests = [];
+  page.on("request", request => {
+    const pathname = new URL(request.url()).pathname;
+    if (pathname.startsWith("/api/")) apiRequests.push(pathname);
+    if (request.method() === "POST") mutations.push(pathname);
+  });
+  await page.goto(origin + "/activity");
+  await page.getByRole("heading", { name: "Downloads and processing" }).waitFor();
+  await card("The Quiet Meridian").getByRole("link", { name: "Review in Intake", exact: true }).click();
+  await page.waitForURL(url => url.pathname === "/scout/intake" && url.searchParams.get("item") === "sample-hold-2");
+  await page.getByText("/synthetic/inbox/The Quiet Meridian", { exact: true }).waitFor();
+  assert(await page.getByText("/synthetic/inbox/The River Observatory", { exact: true }).count() === 0,
+    "Review must open the selected Intake item");
+  await page.getByRole("button", { name: "Cancel review", exact: true }).click();
+  await page.waitForURL(url => url.pathname === "/activity");
+  await card("The River Observatory").waitFor();
+  await card("The Quiet Meridian").waitFor();
+  assert(await page.getByRole("button", { name: "Import anyway", exact: true }).count() === 0,
+    "Activity must keep the duplicate override inside item review");
+  await card("The River Observatory").getByRole("link", { name: "Review in Intake", exact: true }).click();
+  await page.getByText("/synthetic/library/The River Observatory", { exact: true }).waitFor();
+  let confirmation;
+  page.once("dialog", async dialog => {
+    confirmation = dialog.message();
+    await dialog.dismiss();
+  });
+  await page.getByRole("button", { name: "Import anyway", exact: true }).click();
+  assert(confirmation?.includes("The River Observatory"), "Duplicate confirmation should identify the affected book");
+  await page.getByRole("button", { name: "Cancel review", exact: true }).click();
+  await page.waitForURL(url => url.pathname === "/activity");
+  await card("The Lantern Atlas").getByRole("link", { name: "Search again", exact: true }).click();
+  await page.waitForURL(url => url.pathname === "/discover/search" &&
+    url.searchParams.get("q") === "The Lantern Atlas" && url.searchParams.get("candidateId") === "sample-lantern");
+  await page.goBack();
+  await card("The Cloud Cartographer").getByRole("link", { name: "Check transfer", exact: true }).click();
+  await page.waitForURL(url => url.pathname === "/activity/sample-uncertain");
+  await page.getByRole("dialog").getByRole("heading", { name: "The Cloud Cartographer", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Close dialog", exact: true }).click();
+  await page.waitForURL(url => url.pathname === "/activity");
+  assert(await page.getByRole("button", { name: /^Book Pipeline/ }).count() === 0, "Activity should have a single feed");
+  assert(!apiRequests.includes("/api/librarian/downloads/pipeline"), "Activity must stop polling the retired pipeline view");
+  assert(await card("Project Hail Mary").count() === 1, "The sample transfer should appear once");
+  await card("Project Hail Mary").getByText(/2\.5 MB\/s/).first().waitFor();
+  await card("Project Hail Mary").getByText(/ETA|5 min remaining/).first().waitFor();
+  await page.getByRole("button", { name: /Diagnostics & History/ }).click();
+  await page.getByText(/History of all manual bulk/).waitFor();
+  await page.getByText("The Amber Archive", { exact: true }).waitFor();
+  let undoConfirmation;
+  page.once("dialog", async dialog => {
+    undoConfirmation = dialog.message();
+    await dialog.dismiss();
+  });
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  assert(FIXTURE_HISTORY[0].actions.every(action => undoConfirmation?.includes(action.book.title)),
+    "The Undo confirmation must list every affected book");
+  await page.getByText("The Amber Archive", { exact: true }).waitFor();
+  await page.getByText("The Glass Almanac", { exact: true }).waitFor();
+  assert(mutations.length === 0, "Opening, cancelling and checking recovery destinations must not trigger writes");
+  report.assertions.push("Recovery opens the exact Intake hold, Search request and uncertain transfer, while keeping the single Activity feed and history");
+
+  const bookPath = `/library/books/${encodeURIComponent(legacyBook.id)}`;
+  await page.goto(`${origin}/curate/books/${encodeURIComponent(legacyBook.id)}?search=keep#stored`);
+  await page.waitForURL(url => url.pathname === bookPath && url.search === "?search=keep" && url.hash === "#stored");
+  await page.getByRole("heading", { name: legacyBook.title, exact: true }).waitFor();
+  await page.getByRole("link", { name: "← Books", exact: true }).click();
+  await page.waitForURL(url => url.pathname === "/library/books");
+  await page.goto(origin + "/scout/intake");
+  await page.getByRole("heading", { name: "Inbox overview", exact: true }).waitFor();
+  await page.route(origin + "/api/librarian/ingest/items/sample-expired/review", route => {
+    assert(route.request().method() === "GET", "Expired review fixture only accepts GET");
+    return route.fulfill(json({ success: false, error: "Expired sample" }, 404));
+  });
+  await page.goto(origin + "/scout/intake?item=sample-expired");
+  await page.getByRole("alert").filter({ hasText: "This review is unavailable" }).waitFor();
+  assert(await page.getByRole("button", { name: "Import anyway", exact: true }).count() === 0, "A stale link must not surface the wrong import action");
+  await page.getByRole("button", { name: "Cancel review", exact: true }).click();
+  await page.waitForURL(url => url.pathname === "/activity");
+  report.assertions.push("Legacy book bookmark preserves encoded ID, query and fragment, and Intake remains reachable");
+  report.assertions.push("Cancelling duplicate review issues no write and an expired link shows no import action");
+}
+
 async function auditFocusAndModals(page, origin, report) {
   await page.goto(`${origin}/discover/charts`, { waitUntil: "networkidle" });
 
   // Test Settings Dialog open & close via Escape
   const settingsBtn = page.getByRole("button", { name: /Settings/i });
-  if ((await settingsBtn.count()) > 0 && (await settingsBtn.isVisible())) {
-    await settingsBtn.click();
-    const dialog = page.getByRole("dialog");
-    await dialog.waitFor();
-    assert(await dialog.isVisible(), "Settings dialog did not open");
-
-    // Press Escape
-    await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "hidden" });
-    assert(!(await dialog.isVisible()), "Settings dialog did not close on Escape");
-    report.assertions.push("Settings modal: opens and closes cleanly on Escape with focus restoration");
-  }
+  await settingsBtn.click();
+  const dialog = page.getByRole("dialog");
+  await dialog.waitFor();
+  assert(await dialog.isVisible(), "Settings dialog did not open");
+  await page.keyboard.press("Escape");
+  await dialog.waitFor({ state: "hidden" });
+  await page.waitForFunction(element => document.activeElement === element, await settingsBtn.elementHandle());
+  report.assertions.push("Settings modal: opens and closes on Escape and returns focus to the trigger");
 }
 
 /**
@@ -423,7 +792,7 @@ async function auditTargetSizes(page, origin, report) {
   });
 
   const belowMin = buttons.filter(b => b.width < 24 || b.height < 24);
-  const belowComfort = buttons.filter(b => b.width < 44 && b.height < 44);
+  const belowComfort = buttons.filter(b => b.width < 44 || b.height < 44);
 
   assert(belowMin.length === 0, `Interactive targets below 24px minimum: ${JSON.stringify(belowMin)}`);
   report.assertions.push(
@@ -436,8 +805,9 @@ async function auditTargetSizes(page, origin, report) {
  */
 async function audit200PercentZoom(browser, origin, report) {
   const context = await browser.newContext({
-    viewport: { width: 1280, height: 720 },
-    deviceScaleFactor: 2, // 200% zoom
+    viewport: { width: 640, height: 360 }, // CSS viewport at 200% zoom on a 1280x720 screen
+    deviceScaleFactor: 2,
+    serviceWorkers: "block",
   });
   const page = await context.newPage();
   await installFixtures(context, origin, report);
@@ -458,6 +828,7 @@ async function audit200PercentZoom(browser, origin, report) {
 async function measurePerformance(browser, origin, report) {
   const context = await browser.newContext({
     viewport: { width: 390, height: 844 },
+    serviceWorkers: "block",
   });
   const page = await context.newPage();
   await installFixtures(context, origin, report);
@@ -508,7 +879,8 @@ async function measurePerformance(browser, origin, report) {
 // --------------------------------------------------------------------------------------------------
 
 
-async function runP6({ browser, origin, outputDir }) {
+async function runP6({ browser, origin, outputDir, probe }) {
+  if (probe) return probeP6Failure(browser, origin, outputDir, probe);
   await mkdir(join(outputDir, "screenshots"), { recursive: true });
 
   const report = { ...newReport("p6"), performance: {} };
@@ -521,13 +893,13 @@ async function runP6({ browser, origin, outputDir }) {
       const context = await browser.newContext({
         viewport: { width: vp.width, height: vp.height },
         isMobile: Boolean(vp.isMobile),
+        serviceWorkers: "block",
       });
       const page = await context.newPage();
       await installFixtures(context, server.origin, report);
 
       try {
-        await auditJourneys(page, server.origin, vp, report);
-        await page.screenshot({ path: join(outputDir, "screenshots", `${vp.label}-charts.png`) });
+        await auditJourneys(page, server.origin, vp, report, outputDir);
         report.viewports.push({ label: vp.label, status: "PASS" });
       } catch (err) {
         report.failures.push(`[${vp.label}] ${err.message}`);
@@ -539,7 +911,7 @@ async function runP6({ browser, origin, outputDir }) {
 
     // 2. Audit Accessibility (Target Sizes, Focus/Modals)
     console.log(`[P6 Harness] Auditing Accessibility (Target Sizes & Focus)...`);
-    const a11yContext = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+    const a11yContext = await browser.newContext({ viewport: { width: 1440, height: 1000 }, serviceWorkers: "block" });
     const a11yPage = await a11yContext.newPage();
     await installFixtures(a11yContext, server.origin, report);
 
@@ -547,10 +919,26 @@ async function runP6({ browser, origin, outputDir }) {
       await auditFocusAndModals(a11yPage, server.origin, report);
       await auditTargetSizes(a11yPage, server.origin, report);
       await auditCollectionReview(a11yPage, server.origin, report, outputDir);
+      await auditRecoveryAndBookmarks(a11yPage, server.origin, report);
     } catch (err) {
       report.failures.push(`[a11y] ${err.message}`);
     } finally {
       await a11yContext.close();
+    }
+
+    try {
+      await auditManualPreview(browser, server.origin, report);
+      const mobile = { width: 390, height: 844 };
+      await auditManualPreview(browser, server.origin, report, mobile);
+      const recovery = await browser.newContext({ viewport: mobile, serviceWorkers: "block" });
+      try {
+        await installFixtures(recovery, server.origin, report);
+        await auditRecoveryAndBookmarks(await recovery.newPage(), server.origin, report);
+      } finally {
+        await recovery.close();
+      }
+    } catch (err) {
+      report.failures.push(`[preview] ${err.message}`);
     }
 
     // 3. Audit 200% Zoom Reflow
@@ -606,7 +994,7 @@ async function runP6({ browser, origin, outputDir }) {
     console.log("\n" + summaryMd);
 
     if (report.failures.length > 0) {
-      process.exit(1);
+      process.exitCode = 1;
     }
   }
 }

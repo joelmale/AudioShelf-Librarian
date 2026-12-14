@@ -6,6 +6,7 @@ import { parseBlob } from "music-metadata";
 import type { Book, OrganizationAction } from "@audioshelf/shared";
 import { IngestStore } from "../ingestStore.js";
 import { IngestRunner, placeholderAction } from "./ingestRunner.js";
+import { COLLECTION_REVIEW_REASON } from "./audioLayout.js";
 import { COLLECTION_STAGING, CollectionConflict, CollectionReview } from "./collectionReview.js";
 import { verifyConvertedCollectionAudio } from "./collectionConversion.js";
 
@@ -321,6 +322,56 @@ describe("collection import review", () => {
     const copied = JSON.parse(await fs.readFile(path.join(library, title, "metadata.json"), "utf8"));
     expect(copied).toMatchObject({ title, authors: [author], narrator: "Example Narrator", publisher: sourceMetadata.publisher });
     expect(JSON.parse(await fs.readFile(path.join(source, folder, "metadata.json"), "utf8"))).toEqual(sourceMetadata);
+  });
+
+  it("reopens the exact completed parent when a child is restored", async () => {
+    const { review } = harness();
+    const parent = store.addItem(store.create(source), {
+      action_type: "error", reason: COLLECTION_REVIEW_REASON, source_path: source, book: { title: "Pack" },
+    } as OrganizationAction);
+    const { fingerprint } = await review.preview(source);
+    await review.approve(source, fingerprint, [first, second]);
+    store.transitionItem(parent, "complete");
+    const superseded = store.addItem(store.create(source), store.getItem(parent)!.action);
+    store.transitionItem(superseded, "complete");
+    store.bindArchiveToSource(source, parent, COLLECTION_REVIEW_REASON);
+    expect(store.readParentCollection(store.getItem(superseded)!)).toBeUndefined();
+    expect(store.readParentCollection(store.getItem(parent)!)).toBeTruthy();
+    const child = store.list().flatMap(job => job.items).find(item => item.action.book.title === first.title)!;
+    expect(store.discardItemsBySourcePath(child.action.source_path)).toBe(1);
+    expect(store.getItem(parent)?.state).toBe("discovered");
+    expect(store.getItem(superseded)?.state).toBe("complete");
+    expect((await review.preview(source)).counts.imported).toBe(1);
+  });
+
+  it("restarts a ten-book pack, leaves changed audio for review and retries only the unchanged failure", async () => {
+    const books = [first, second];
+    for (let i = 3; i <= 10; i++) {
+      const name = "Volume " + i;
+      await fixture(name + "/01.mp3", name);
+      books.push({ title: name, author: "Author", files: [name + "/01.mp3"] });
+    }
+    await fixture("notes.txt", "leave me");
+    const initial = harness(async action => {
+      if (["Volume 9", "Volume 10"].includes(action.book.title)) throw new Error("Unavailable");
+      await fs.rename(action.source_path, action.target_path);
+      action.success = true;
+    });
+    const preview = await initial.review.preview(source);
+    expect((await initial.review.approve(source, preview.fingerprint, books)).counts).toMatchObject({ imported: 8, failed: 2 });
+    store.close();
+    store = new IngestStore(database);
+    await fixture("Volume 10/01.mp3", "changed source");
+    const retry = harness();
+    const current = await retry.review.preview(source);
+    expect(current.warnings.join(" ")).toContain("Volume 10");
+    const result = await retry.review.approve(source, current.fingerprint, [books[8]]);
+    expect(result.counts).toMatchObject({ imported: 9, remaining: 1 });
+    expect(retry.executeAction).toHaveBeenCalledTimes(1);
+    expect(retry.executeAction.mock.calls[0][0].book.title).toBe("Volume 9");
+    expect(await fs.readFile(path.join(source, "notes.txt"), "utf8")).toBe("leave me");
+    expect(await fs.readFile(path.join(source, "Volume 10/01.mp3"), "utf8")).toBe("changed source");
+    expect(await fs.readdir(library)).toHaveLength(9);
   });
 
   it("builds a read-only preview and imports only approved files in their chosen order", async () => {

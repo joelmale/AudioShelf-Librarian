@@ -94,9 +94,10 @@ export const json = (body, status = 200) => ({
 });
 
 /**
- * Fail-closed request interception. `fixture(pathname, search, method)` returns a
- * body to fulfil, or undefined to let the static server answer. Anything under
- * /api/ with no fixture is aborted rather than reaching a real service.
+ * Fail-closed request interception. `fixture(pathname, search, method, body)` receives
+ * the request body as text and returns a JSON value to fulfill,
+ * or undefined to let the static server answer. Anything under
+ * /api with no fixture, or any unhandled mutation, is aborted.
  *
  * p6 uses this. p0, p1 and p2 deliberately keep their own variants and must NOT
  * be folded into this one: p0 intercepts per bestseller scenario rather than per
@@ -118,13 +119,14 @@ export async function installFixtures(context, origin, report, fixture) {
       await route.abort();
       return;
     }
-    const body = fixture(url.pathname, url.search, request.method());
+    const body = fixture(url.pathname, url.search, request.method(), request.postData());
     if (body !== undefined) {
       requests.push(`FIXTURE ${request.method()} ${url.pathname}`);
       await route.fulfill(json(body));
       return;
     }
-    if (url.pathname.startsWith("/api/") || url.pathname === "/health") {
+    const isApi = /^\/api(?:\/|$)/i.test(url.pathname) || url.pathname === "/health";
+    if (isApi || !["GET", "HEAD"].includes(request.method())) {
       requests.push(`BLOCKED API ${request.method()} ${url.pathname}`);
       await route.abort();
       return;

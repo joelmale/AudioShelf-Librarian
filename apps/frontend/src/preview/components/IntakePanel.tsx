@@ -1,5 +1,4 @@
 import React, { useEffect, useState, type FormEvent } from "react";
-import { useLocation } from "react-router-dom";
 import { errorMessage } from "@audioshelf/shared";
 import { loadSettings, updateSettings } from "../settingsClient.js";
 import { useWsEvent } from "../../contexts/WebSocketProvider.js";
@@ -9,6 +8,46 @@ import { OrganizationHistory } from "../../features/librarian/components/Organiz
 import { ScanResultsReview } from "../../features/librarian/components/ScanResultsReview.js";
 
 import { CollectionReviewPanel } from "./CollectionReviewPanel.js";
+import { useLocation, useNavigate } from "react-router-dom";
+import { useQuery, useMutation } from "@tanstack/react-query";
+import { api, useInvalidate } from "../../features/curator/api.js";
+
+function ItemReview({ id }: { id: string }) {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const invalidate = useInvalidate();
+  const review = useQuery({
+    queryKey: ["intake-review", id], queryFn: () => api.reviewIntakeItem(id), retry: false, gcTime: 0,
+  });
+  const item = review.data?.data;
+  const back = () => location.state?.fromActivity ? navigate(-1) : navigate("/activity", { replace: true });
+  const request = useMutation({
+    mutationFn: () => api.importIntakeItem(id),
+    onSuccess: () => invalidate(["activity-feed", "candidate-acquisition"]),
+  });
+  if (review.isLoading) return <p role="status">Checking the held item…</p>;
+  return <section className="glass-panel" style={{ overflowWrap: "anywhere" }}>
+    {review.isError || !item || item.id !== id
+      ? <p role="alert">This review is unavailable. Check Activity for its current status.</p>
+      : item.collection
+        ? <CollectionReviewPanel initialCollectionId={item.id} />
+        : <>
+          <h2>{item.title}</h2>
+          <p>{item.reason}</p>
+          <dl><dt>Source</dt><dd>{item.source}</dd><dt>Destination</dt><dd>{item.target || "Undetermined"}</dd></dl>
+          {request.isSuccess ? <p role="status">{request.data.warning ?? "Imported"}</p>
+            : request.isError ? <p role="alert">{request.error.message}</p>
+            : item.canImport ? <button type="button" className="v2-button-secondary" disabled={request.isPending || review.isFetching}
+              onClick={() => {
+                if (window.confirm(`Import "${item.title}" to ${item.target}?`)) request.mutate();
+              }}>{item.duplicate ? "Import anyway" : "Retry import"}</button>
+            : <p>Automatic retry is unavailable. Verify the source and destination before rescanning.</p>}
+        </>}
+    <button type="button" className="v2-button-secondary" disabled={request.isPending} onClick={back}>
+      {request.isSuccess ? "Return to Activity" : "Cancel review"}
+    </button>
+  </section>;
+}
 
 const IntakeProgressStrip: React.FC = () => {
   const toast = useToast();
@@ -100,7 +139,10 @@ function IntakePolicy() {
 export function IntakePanel() {
   const [planOnlySession, setPlanOnlySession] = useState<boolean | null>(null);
   const [showHistory, setShowHistory] = useState(false);
-  const collectionId = new URLSearchParams(useLocation().search).get("collection") ?? undefined;
+  const params = new URLSearchParams(useLocation().search);
+  const collectionId = params.get("collection") ?? undefined;
+  const id = params.get("item");
+  if (id !== null) return <ItemReview key={id} id={id} />;
 
   return <>
     <CollectionReviewPanel initialCollectionId={collectionId} />

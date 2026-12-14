@@ -5216,7 +5216,8 @@ export class CuratorDb {
         SELECT b.id, lp.is_finished
         FROM books b
         LEFT JOIN listening_progress lp ON lp.book_id = b.id
-        WHERE (LOWER(TRIM(b.title)) = LOWER(TRIM(?)) OR (b.normalized_title IS NOT NULL AND LOWER(TRIM(b.normalized_title)) = LOWER(TRIM(?))))
+        WHERE b.sync_status = 'active'
+          AND (LOWER(TRIM(b.title)) = LOWER(TRIM(?)) OR (b.normalized_title IS NOT NULL AND LOWER(TRIM(b.normalized_title)) = LOWER(TRIM(?))))
           AND LOWER(TRIM(b.author)) = LOWER(TRIM(?))
         LIMIT 2
       `).all(item.title, item.title, item.author) as Array<{ id: string; is_finished: number | null }>;
@@ -5370,17 +5371,20 @@ export class CuratorDb {
   }
 
   findActiveAcquisition(bookUrl: string, candidateId?: string | null): Acquisition | null {
+    // Only a failure before submission is safe to start again from Search.
+    const blocking = `status NOT IN ('shelved', 'dismissed')
+      AND (status != 'failed' OR ingest_item_id IS NOT NULL OR inbox_path IS NOT NULL OR torrent_hash IS NOT NULL)`;
     if (candidateId) {
       const row = this.db.prepare(`
         SELECT * FROM acquisitions
-        WHERE candidate_id = ? AND status NOT IN ('shelved', 'failed', 'dismissed')
+        WHERE candidate_id = ? AND ${blocking}
         ORDER BY updated_at DESC LIMIT 1
       `).get(candidateId) as AcquisitionRow | undefined;
       if (row) return acquisitionFromRow(row);
     }
     const row = this.db.prepare(`
       SELECT * FROM acquisitions
-      WHERE book_url = ? AND status NOT IN ('shelved', 'failed', 'dismissed')
+      WHERE book_url = ? AND ${blocking}
       ORDER BY updated_at DESC LIMIT 1
     `).get(bookUrl) as AcquisitionRow | undefined;
     return row ? acquisitionFromRow(row) : null;

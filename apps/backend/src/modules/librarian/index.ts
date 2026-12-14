@@ -36,7 +36,7 @@ import path from "path";
 import { randomUUID } from "node:crypto";
 import { SettingsStore } from "../../config/settings.js";
 import { ABSClient } from "../curator/core/absClient.js";
-import type { ABSLibrary, ABSLibraryItem, IntentType, AcquisitionStatus } from "../curator/core/types.js";
+import type { ABSLibrary, ABSLibraryItem, IntentType, Acquisition, AcquisitionStatus } from "../curator/core/types.js";
 import { CuratorDb } from "../curator/core/db.js";
 import { RevisionConflictError } from "../curator/core/errors.js";
 import { assertContained, assertContainedInAny, PathSecurityError } from "../../security/paths.js";
@@ -58,6 +58,7 @@ import { inspectInbox } from "./services/inboxOverview.js";
 import { CollectionReview, CollectionConflict, COLLECTION_STAGING, within } from "./services/collectionReview.js";
 import { hasCollectionLayout } from "./services/collectionAnalyzer.js";
 import { InboxArchive, INBOX_ARCHIVE, torrentArchiveBlocker } from "./services/inboxArchive.js";
+import { completedBook, importOutcomeForAcquisition, listingConnection, lookupImportItem, projectImportOutcome } from "./services/importListings.js";
 
 export const RealignExecuteRequestSchema = z.object({
   planId: z.string().trim().min(1).max(200),
@@ -135,6 +136,7 @@ export function createLibrarianRouter(
     curatorDb?: CuratorDb;
     bestsellersService?: BestsellersService;
     acquisitionService?: AcquisitionService;
+    createListingClient?: (baseUrl: string, token: string) => Pick<ABSClient, "getLibraryItems" | "triggerLibraryScan">;
     /** Rollback journal; defaults to the shared HistoryStore. */
     history?: ImportJournal;
     /** Receives a hook that stops background work and drains in-flight moves. */
@@ -183,20 +185,79 @@ export function createLibrarianRouter(
   };
 
   const organizer = scanner.getOrganizer(); // Access the organizer inside scanner
-  const finalizeInAbs=async(itemId:string,jobId:string,action:OrganizationAction)=>{
-    ingestStore.transitionItem(itemId,'finalized');
-    const job=ingestStore.get(jobId); const settings=settingsStore.getSettings();
-    if(!job?.libraryId||!settings.absUrl||!settings.absToken){ingestStore.transitionItem(itemId,'complete');return;}
-    const client=new ABSClient(settings.absUrl,settings.absToken); await client.triggerLibraryScan(job.libraryId); ingestStore.transitionItem(itemId,'scan_requested');
-    const target=path.resolve(action.target_path);
-    for(const delay of ABS_RESOLVE_DELAYS_MS){
-      await new Promise(r=>setTimeout(r,delay));
-      const items=await client.getLibraryItems(job.libraryId);
-      const found=items.find(i=>i.path&&path.resolve(i.path)===target);
-      if(found){ingestStore.transitionItem(itemId,'abs_item_resolved',null,found.id);ingestStore.transitionItem(itemId,'complete',null,found.id);return;}
-    }
-    throw new Error('the library scan did not list it within 30 seconds');
+  const connectListing = (jobId: string) => listingConnection(
+    { ...settingsStore.getSettings(), defaultLibraryId: process.env.ABS_LIBRARY_ID },
+    ingestStore.getLibraryId(jobId),
+  );
+  const projectListing = (item: NonNullable<ReturnType<IngestStore["getItem"]>>) =>
+    projectImportOutcome(item, connectListing(item.jobId));
+  const decorateAcquisition = (acquisition: Acquisition) => {
+    const result = importOutcomeForAcquisition(acquisition, ingestStore, projectListing);
+    return { ...acquisition, ...result, detail: result.importOutcome?.label ?? acquisition.detail };
   };
+  const createListingClient = dependencies.createListingClient ?? ((url, token) => new ABSClient(url, token));
+  const finalizeInAbs = async (itemId: string, jobId: string, action: OrganizationAction) => {
+    const connection = connectListing(jobId);
+    if (connection.mode !== "configured") {
+      ingestStore.transitionItem(itemId, "complete", null, null, { listing: connection.mode });
+      return;
+    }
+    ingestStore.transitionItem(itemId, "finalized", null, null, { listing: "unconfirmed" });
+    const client = createListingClient(connection.baseUrl, connection.token);
+    await client.triggerLibraryScan(connection.libraryId);
+    ingestStore.transitionItem(itemId, "scan_requested");
+    for (const delay of ABS_RESOLVE_DELAYS_MS) {
+      await new Promise(resolve => setTimeout(resolve, delay));
+      const itemIdInAbs = await lookupImportItem(client, connection.libraryId, action.target_path);
+      if (itemIdInAbs) {
+        ingestStore.transitionItem(itemId, "complete", null, itemIdInAbs, {
+          listing: "verified", target: connection.target, itemId: itemIdInAbs,
+        });
+        return;
+      }
+    }
+    throw new Error("the library scan did not list it within 30 seconds");
+  };
+
+  router.post("/intake/:itemId/recheck-listing", requireRole("librarian"), async (req, res) => {
+    const id = String(req.params.itemId);
+    const item = ingestStore.getItem(id);
+    if (!item || ingestStore.get(item.jobId)?.planOnly) {
+      res.status(404).json({ error: "Import not found" });
+      return;
+    }
+    if (!completedBook(item)) {
+      res.status(409).json({ error: "This import is not complete" });
+      return;
+    }
+    const connection = connectListing(item.jobId);
+    const prior = projectImportOutcome(item, connection);
+    if (connection.mode !== "configured" || !prior?.recheckItemId) {
+      res.json({ success: true, data: prior });
+      return;
+    }
+    let matched: string | undefined;
+    try {
+      const client = createListingClient(connection.baseUrl, connection.token);
+      matched = await lookupImportItem(client, connection.libraryId, item.action.target_path);
+    } catch {
+      // The file move is complete even while ABS is unavailable.
+    }
+    const current = ingestStore.getItem(id);
+    const latest = connectListing(item.jobId);
+    if (!current || current.updatedAt !== item.updatedAt || !completedBook(current)) {
+      res.status(409).json({ error: "The import changed while checking the listing" });
+      return;
+    }
+    if (latest.mode === "configured" && latest.target === connection.target && latest.token === connection.token
+      && projectImportOutcome(current, latest)?.listing !== "verified") {
+      ingestStore.updateListing(id, matched
+        ? { listing: "verified", target: latest.target, itemId: matched }
+        : { listing: "unconfirmed" }, matched ?? null);
+    }
+    const updated = ingestStore.getItem(id);
+    res.json({ success: true, data: updated ? projectImportOutcome(updated, latest) : undefined });
+  });
 
   const history: ImportJournal = dependencies.history ?? {
     addBatch: (actions) => HistoryStore.getInstance().addBatch(actions),
@@ -237,6 +298,7 @@ export function createLibrarianRouter(
   const activeAutomaticCollections = new Set<string>();
   const collectionReview = new CollectionReview({
     store: ingestStore,
+    projectListing,
     runner: ingestRunner,
     scan: target => scanner.scanTarget(target),
     organize: book => collectionOrganizer.organizeBook(book),
@@ -524,6 +586,28 @@ export function createLibrarianRouter(
     res.json({ data: status });
   });
 
+  // A missing source or occupied destination may mean an earlier move actually
+  // succeeded. Never infer that an existing destination is this book.
+  const safeReviewPaths = (action: OrganizationAction) =>
+    Boolean(action.source_path && action.target_path && fs.existsSync(action.source_path)
+      && !fs.existsSync(action.target_path) && !isCollectionStage(action.source_path));
+
+  router.get("/ingest/items/:id/review", requireRole("librarian"), (req, res) => {
+    const item = ingestStore.getItem(String(req.params.id));
+    if (!item || !["discovered", "failed"].includes(item.state) || ingestStore.get(item.jobId)?.planOnly) {
+      res.status(404).json({ error: "No pending item to review" });
+      return;
+    }
+    const action = item.action;
+    const duplicate = action.action_type === "duplicate";
+    const retry = item.state === "failed" && ["move", "rename"].includes(action.action_type);
+    res.json({ success: true, data: {
+      id: item.id, title: action.book.title, source: action.source_path, target: action.target_path,
+      reason: [action.reason, item.error].filter(Boolean).join(" · "),
+      duplicate, collection: isCollectionHold(action), canImport: (duplicate || retry) && safeReviewPaths(action),
+    } });
+  });
+
   /**
    * Bring in an item a human chose to import despite a duplicate warning.
    * Works from the persisted ingest item, so it is available for poller-held
@@ -545,6 +629,9 @@ export function createLibrarianRouter(
       return { status: 409, body: { error: "Plan-only scan sessions cannot modify files.", code: "PLAN_ONLY_SESSION" } };
     }
     const action = item.action;
+    if (!safeReviewPaths(action)) {
+      return { status: 409, body: { error: "Check the source and destination before importing. No files were moved." } };
+    }
     if (action.action_type === 'duplicate') {
       action.action_type = path.dirname(path.resolve(action.source_path)) === path.dirname(path.resolve(action.target_path)) ? 'rename' : 'move';
     }
@@ -572,7 +659,26 @@ export function createLibrarianRouter(
     if (activeScan.jobId === id) activeScan.isCancelled = true;
     res.json({ success: true });
   });
-  router.post('/jobs/:id/retry',requireRole('librarian'),async(req,res)=>{const id=String(req.params.id);if(rejectDuringArchive(res)||rejectPlanOnlyMutation(res,id))return;const job=ingestStore.get(id);if(!job)return res.status(404).json({error:'Job not found'});if(job.items.some(i=>isCollectionStage(i.action.source_path))){res.status(409).json({error:'Retry this book from Split collection'});return;}const failed=job.items.filter(i=>i.state==='failed');await ingestRunner.importActions(failed.map((item):ImportEntry=>({action:{...item.action,executed:false,success:false},itemId:item.id,jobId:id,recoverMoved:true})));res.json({success:true,data:ingestStore.get(id)});});
+  router.post('/jobs/:id/retry', requireRole('librarian'), async (req, res) => {
+    const id = String(req.params.id);
+    if (rejectDuringArchive(res) || rejectPlanOnlyMutation(res, id)) return;
+    const job = ingestStore.get(id);
+    if (!job) { res.status(404).json({ error: 'Job not found' }); return; }
+    const failed = job.items.filter(item => item.state === 'failed');
+    if (job.items.some(item => isCollectionStage(item.action.source_path))
+      || failed.some(({ action }) => !['move', 'rename'].includes(action.action_type) || !safeReviewPaths(action))) {
+      res.status(409).json({ error: 'Review each failed import in Intake before retrying.' });
+      return;
+    }
+    const { results } = await ingestRunner.importActions(failed.map(item => ({
+      action: { ...item.action, executed: false, success: false }, itemId: item.id, jobId: id,
+    })));
+    if (results.some(result => result.error)) {
+      res.status(409).json({ error: "Some imports were blocked or failed. Review Activity before retrying.", data: ingestStore.get(id) });
+      return;
+    }
+    res.json({ success: true, data: ingestStore.get(id) });
+  });
 
   router.post("/scan", requireRole('librarian'), rateLimit({
     windowMs: 60_000,
@@ -1163,11 +1269,14 @@ Respond strictly using this JSON schema:
         abbService,
         qbtService,
         ingestStore,
+        projectListing,
       );
-      ingestStore.onItemUpdated((item) => acquisitionServiceInstance!.onIngestItemUpdated(item));
     }
     return acquisitionServiceInstance;
   };
+  if (curatorDb || dependencies.acquisitionService) {
+    ingestStore.onItemUpdated(item => getAcquisitionService().onIngestItemUpdated(item));
+  }
 
   const torrentMonitor = new TorrentMonitorService(qbtService, async (inboxPath, torrent) => {
     if (curatorDb || dependencies.acquisitionService) {
@@ -1183,13 +1292,25 @@ Respond strictly using this JSON schema:
   // No ingest or torrent event arrives for an acquisition whose item was held,
   // discarded before this service listened, or lost to a restart. Sweep so those
   // surface with a reason instead of sitting in "in progress" indefinitely.
-  const sweepStuckAcquisitions = () => {
-    if (!curatorDb && !dependencies.acquisitionService) return;
+  let sweeping = false;
+  const sweepStuckAcquisitions = async () => {
+    if (sweeping || (!curatorDb && !dependencies.acquisitionService)) return;
+    sweeping = true;
     try {
+      // Activity no longer polls the legacy pipeline. Only a successful snapshot
+      // can establish that a transfer is missing.
+      try {
+        const torrents = await qbtService.getTorrents("all", "audiobooks");
+        getAcquisitionService().reconcileTorrents(torrents);
+      } catch {
+        console.warn("[acquisitions] transfer status unavailable during sweep");
+      }
       const flagged = getAcquisitionService().sweepStuck(ingestStore.list().flatMap((job) => job.items));
       if (flagged > 0) console.info(`[acquisitions] sweep updated ${flagged} stuck acquisition(s)`);
     } catch (error) {
       console.error("[acquisitions] stuck-acquisition sweep failed:", error);
+    } finally {
+      sweeping = false;
     }
   };
   const automaticTimer = process.env.NODE_ENV === "test" ? undefined : setInterval(() => {
@@ -1421,7 +1542,7 @@ Respond strictly using this JSON schema:
       if (curatorDb || dependencies.acquisitionService) {
         getAcquisitionService().reconcileTorrents(torrents);
       }
-      res.json(buildAcquisitionPipeline(torrents, ingestStore.list()));
+      res.json(buildAcquisitionPipeline(torrents, ingestStore.list(), Date.now(), projectListing));
     } catch (error) {
       console.error("Failed to build acquisitions pipeline", error);
       res.status(500).json({ error: "Failed to get acquisitions pipeline" });
@@ -1742,7 +1863,17 @@ Respond strictly using this JSON schema:
       }
       
       const { results, totalPages, currentPage } = await abbService.search(query, cat, page);
-      res.json({ success: true, results, totalPages, currentPage });
+      const candidate = typeof req.query.candidateId === "string" ? req.query.candidateId : undefined;
+      const title = typeof req.query.title === "string" ? req.query.title : "";
+      const author = typeof req.query.author === "string" ? req.query.author : "";
+      const owned = curatorDb && title && author
+        ? curatorDb.matchCandidateOwnership([{ title, author }]).values().next().value : undefined;
+      const releases = results.map(release => {
+        const active = curatorDb?.findActiveAcquisition(release.url, candidate);
+        return { ...release, pendingId: active?.id };
+      });
+      res.json({ success: true, results: releases, totalPages, currentPage,
+        ownedBookId: owned?.ownership === "owned" ? owned.bookId : undefined });
     } catch (e: unknown) {
       if (e instanceof AntiBotChallengeError) {
         return res.status(403).json({
@@ -1796,7 +1927,7 @@ Respond strictly using this JSON schema:
         status: statusQuery,
         limit,
       });
-      res.json({ success: true, data: list });
+      res.json({ success: true, data: list.map(decorateAcquisition) });
     } catch (e: unknown) {
       const errMsg = e instanceof Error ? e.message : String(e);
       res.status(500).json({ error: errMsg });
@@ -1807,7 +1938,7 @@ Respond strictly using this JSON schema:
     try {
       const candidateId = String(req.params.candidateId);
       const acq = getAcquisitionService().getAcquisitionByCandidate(candidateId);
-      res.json({ success: true, data: acq });
+      res.json({ success: true, data: acq ? decorateAcquisition(acq) : null });
     } catch (e: unknown) {
       const errMsg = e instanceof Error ? e.message : String(e);
       res.status(500).json({ error: errMsg });
@@ -1819,7 +1950,7 @@ Respond strictly using this JSON schema:
       const id = String(req.params.id);
       const acq = getAcquisitionService().getAcquisition(id);
       if (!acq) return res.status(404).json({ error: "Acquisition not found" });
-      res.json({ success: true, data: acq });
+      res.json({ success: true, data: decorateAcquisition(acq) });
     } catch (e: unknown) {
       const errMsg = e instanceof Error ? e.message : String(e);
       res.status(500).json({ error: errMsg });

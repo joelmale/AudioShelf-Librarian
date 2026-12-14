@@ -234,7 +234,8 @@ export function RecommendationFinder() {
                           </a>
                         )}
                         <Link
-                          to={`/discover/search?q=${encodeURIComponent(searchQ)}&returnTo=${encodeURIComponent("/discover/for-you")}`}
+                          to={`/discover/search?q=${encodeURIComponent(searchQ)}&returnTo=${encodeURIComponent("/discover/for-you")}&` +
+                            new URLSearchParams({ candidateId: key, title: book.title, author: book.author || "" })}
                           className="v2-recommendation-search-link"
                           style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: "0.85rem", color: "var(--v2-cyan, #22d3ee)" }}
                         >

@@ -44,3 +44,6 @@ jobs:
 
       - name: Run tests
         run: npm test --workspaces --if-present
+
+      - name: Browser acceptance
+        uses: ./.github/actions/browser-check

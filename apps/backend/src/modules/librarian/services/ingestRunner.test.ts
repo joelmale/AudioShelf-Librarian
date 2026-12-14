@@ -60,6 +60,32 @@ describe("IngestRunner", () => {
     ...overrides,
   });
 
+  it("claims later batch members before a concurrent retry or poller can move them", async () => {
+    const jobId = store.create(dir);
+    const entries = ["a", "b"].map(name => {
+      const plan = action(path.join(dir, name), path.join(dir, name + "-out"));
+      return { action: plan, itemId: store.addItem(jobId, plan), jobId };
+    });
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const executeAction = vi.fn(async (plan: OrganizationAction) => { await wait; plan.success = true; });
+    const instance = runner({ executeAction });
+    const active = instance.importActions(entries);
+    const retry = await instance.importActions([entries[1]]);
+    const poller = await instance.importActions([{ action: { ...entries[1].action } }]);
+    await instance.processInbox(entries[1].action.source_path, "b", {
+      planAction: async () => ({ ...entries[1].action }),
+    });
+    expect(store.pendingReviewItems()).toContainEqual(expect.objectContaining({
+      state: "failed", error: expect.stringContaining("in-progress"),
+    }));
+    release();
+    await active;
+    for (const result of [retry, poller]) expect(result.results[0].error).toContain("in-progress");
+    expect(executeAction).toHaveBeenCalledTimes(2);
+    expect(store.get(jobId)?.items.every(item => item.state === "complete")).toBe(true);
+  });
+
   it("journals the move before executing it, so a crash mid-move can still be rolled back", async () => {
     const jobId = store.create("/inbox/Book");
     const a = action("/inbox/Book", "/library/Author/Book");

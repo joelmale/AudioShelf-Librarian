@@ -8,6 +8,8 @@ import type { OperationSnapshot } from './operations.js';
 import type { EncodeHistoryItem, EncodeQueueItem } from './encoder/encodeTypes.js';
 import type { IngestJobItem } from '../../librarian/ingestStore.js';
 import type { Acquisition } from './types.js';
+import type { ImportCounts, ImportOutcome } from '@audioshelf/shared';
+import { importOutcomeForAcquisition, isPackParent, projectImportOutcome } from '../../librarian/services/importListings.js';
 
 export type ActivityEntityType = 'curator_op' | 'encode_job' | 'ingest_item' | 'torrent' | 'acquisition';
 
@@ -28,8 +30,12 @@ export interface ActivityItem {
     message?: string;
   };
   error?: string;
+  importOutcome?: ImportOutcome;
+  importCounts?: ImportCounts;
+  pack?: { id: string; books: { id: string; title: string; outcome?: ImportOutcome }[] };
+  source?: string;
   actionRequired?: {
-    type: 'review_intake' | 'dismiss_acquisition' | 'inspect_op' | 'retry_encode';
+    type: 'review_intake' | 'search_again' | 'check_transfer' | 'dismiss_acquisition' | 'inspect_op' | 'retry_encode';
     label: string;
     targetRoute?: string;
   };
@@ -73,6 +79,7 @@ export interface ActivityAggregatorDependencies {
   db?: CuratorDb;
   ingestStore?: IngestStore;
   qbtService?: QBittorrentService;
+  projectListing?: (item: IngestJobItem) => ImportOutcome | undefined;
 }
 
 const RETENTION_WINDOW_MS = 24 * 60 * 60 * 1000; // 24 hours
@@ -166,12 +173,26 @@ export class ActivityAggregator {
       }
     }
 
+    const packs = new Map<string, NonNullable<ActivityItem['pack']>>();
     // 3. Ingest Store Items
     if (this.deps.ingestStore) {
       try {
         const jobs = this.deps.ingestStore.list().filter((j) => !j.planOnly);
         for (const job of jobs) {
           for (const ingestItem of job.items) {
+            if (isPackParent(ingestItem) && ['complete', 'discovered', 'failed'].includes(ingestItem.state)) {
+              const raw = this.deps.ingestStore.readParentCollection(ingestItem);
+              if (raw) {
+                const { groups } = JSON.parse(raw) as { groups: { itemId?: string }[] };
+                const books = [...new Set(groups.map(group => group.itemId))].flatMap(id => {
+                  const child = id && this.deps.ingestStore?.getItem(id);
+                  if (!child || child.state === 'cancelled') return [];
+                  return [{ id: child.id, title: child.action.book.title,
+                    outcome: (this.deps.projectListing ?? projectImportOutcome)(child) }];
+                });
+                packs.set(ingestItem.id, { id: ingestItem.id, books });
+              }
+            }
             const mapped = this.mapIngestItem(ingestItem);
             if (!mapped) continue;
             if (mapped.category === 'needs_attention') {
@@ -216,11 +237,13 @@ export class ActivityAggregator {
           // same book would just double the count. Dismissing the intake card
           // resolves the acquisition through the ingest listener.
           if (
-            acq.status === 'needs_review' &&
+            (acq.status === 'needs_review' || acq.status === 'failed') &&
             acq.ingestItemId &&
             needsAttention.some((existing) => existing.entityType === 'ingest_item' && existing.rawId === acq.ingestItemId)
           ) continue;
+          if (acq.ingestItemId && inProgress.some(entry => entry.entityType === 'ingest_item' && entry.rawId === acq.ingestItemId)) continue;
           const item = this.mapAcquisition(acq);
+          if (acq.ingestItemId) item.pack = packs.get(acq.ingestItemId);
           if (item.category === 'needs_attention') {
             needsAttention.push(item);
           } else if (item.category === 'in_progress') {
@@ -236,6 +259,8 @@ export class ActivityAggregator {
               inProgress.push(item);
             }
           } else if (item.category === 'completed' && acq.updatedAt >= cutoff) {
+            const linked = completed.findIndex(entry => entry.entityType === 'ingest_item' && entry.rawId === acq.ingestItemId);
+            if (linked !== -1) completed.splice(linked, 1);
             completed.push(item);
           }
         }
@@ -245,6 +270,21 @@ export class ActivityAggregator {
     }
 
     inProgress.push(...transfers.values());
+    const grouped = new Set<string>();
+    for (const item of [...needsAttention, ...inProgress, ...completed]) {
+      if (item.entityType === 'ingest_item') item.pack = packs.get(item.rawId);
+      if (!item.pack) continue;
+      for (const child of item.pack.books) grouped.add(child.id);
+      item.importCounts = {
+        imported: item.pack.books.filter(child => child.outcome).length,
+        verified: item.pack.books.filter(child => child.outcome?.listing === 'verified').length,
+      };
+    }
+    for (const section of [needsAttention, inProgress, completed]) {
+      for (let i = section.length - 1; i >= 0; i--) {
+        if (section[i].entityType === 'ingest_item' && grouped.has(section[i].rawId)) section.splice(i, 1);
+      }
+    }
     needsAttention.sort((a, b) => b.updatedAt - a.updatedAt);
     inProgress.sort((a, b) => b.updatedAt - a.updatedAt);
     completed.sort((a, b) => b.updatedAt - a.updatedAt);
@@ -343,11 +383,15 @@ export class ActivityAggregator {
       const acq = this.deps.db.getAcquisition(rawId) || (id !== rawId ? this.deps.db.getAcquisition(id) : null);
       if (acq) {
         const item = this.mapAcquisition(acq);
-        const hash = acq.status === 'downloading' ? acq.torrentHash?.toLowerCase() : undefined;
-        const transfer = hash ? torrents.find((torrent) => torrent.progress < 1 && torrent.hash.toLowerCase() === hash) : undefined;
+        const hash = acq.torrentHash?.toLowerCase();
+        const transfer = hash ? torrents.find((torrent) => torrent.hash.toLowerCase() === hash) : undefined;
+        if (acq.status === 'needs_confirmation') {
+          item.subtitle = transfer ? 'Transfer found in qBittorrent' : 'Transfer unconfirmed. Check qBittorrent before requesting another copy.';
+          if (transfer) item.error = undefined;
+        }
         return {
           found: true,
-          entity: transfer ? this.withLiveTransfer(item, this.mapTorrent(transfer)) : item,
+          entity: transfer && acq.status === 'downloading' ? this.withLiveTransfer(item, this.mapTorrent(transfer)) : item,
           rawDetails: transfer ? { ...acq, torrent: transfer } : acq,
         };
       }
@@ -371,30 +415,40 @@ export class ActivityAggregator {
     const category = isError ? 'needs_attention' : isRunning ? 'in_progress' : 'completed';
     // A finished download waiting on import is not "downloading" and not "seeding"
     // from the user's side; say what is actually pending.
-    const detail = acq.status === 'seeding' ? 'Downloaded, waiting to import' : acq.detail || acq.status;
+    const query = new URLSearchParams({ q: acq.editionTitle, returnTo: '/activity' });
+    if (acq.candidateId) query.set('candidateId', acq.candidateId);
+    const outcome = importOutcomeForAcquisition(acq, this.deps.ingestStore, this.deps.projectListing ?? projectImportOutcome);
+    const detail = acq.status === 'seeding' ? 'Downloaded, waiting to import'
+      : outcome.importOutcome?.label || acq.detail || acq.status;
 
     return {
       id: acq.id,
       entityType: 'acquisition',
       rawId: acq.id,
       title: acq.editionTitle,
+      source: acq.source,
       subtitle: `Acquisition: ${detail} (${acq.source})`,
       status: isError ? (needsReview ? 'requires_input' : 'error') : isRunning ? 'running' : 'completed',
       category,
+      ...outcome,
       progress: {
         percent: acq.progress,
-        message: acq.detail ?? undefined,
+        message: outcome.importOutcome?.label ?? acq.detail ?? undefined,
       },
       error: isError ? (acq.detail || 'Acquisition needs confirmation') : undefined,
-      actionRequired: isError ? (needsReview ? {
+      actionRequired: !isError ? undefined : acq.ingestItemId || acq.inboxPath ? {
         type: 'review_intake',
         label: 'Review in Intake',
-        targetRoute: '/scout/intake',
+        targetRoute: acq.ingestItemId ? `/scout/intake?item=${encodeURIComponent(acq.ingestItemId)}` : '/scout/intake',
+      } : acq.status === 'failed' && !acq.torrentHash ? {
+        type: 'search_again',
+        label: 'Search again',
+        targetRoute: `/discover/search?${query}`,
       } : {
-        type: 'review_intake',
-        label: 'Retry Acquisition',
-        targetRoute: `/discover/search?q=${encodeURIComponent(acq.editionTitle)}`,
-      }) : undefined,
+        type: 'check_transfer',
+        label: 'Check transfer',
+        targetRoute: `/activity/${encodeURIComponent(acq.id)}`,
+      },
       updatedAt: acq.updatedAt,
       startedAt: acq.createdAt,
       completedAt: isCompleted ? acq.updatedAt : undefined,
@@ -464,7 +518,7 @@ export class ActivityAggregator {
             actionRequired: {
               type: 'retry_encode',
               label: 'Review in M4B Encoder',
-              targetRoute: '/curate/encode',
+              targetRoute: '/library/manage/audio',
             },
           }
         : {}),
@@ -512,7 +566,7 @@ export class ActivityAggregator {
           type: 'review_intake',
           label: 'Review in Intake',
           targetRoute: item.action?.reason === COLLECTION_REVIEW_REASON
-            ? `/scout/intake?collection=${encodeURIComponent(item.id)}` : '/scout/intake',
+            ? `/scout/intake?collection=${encodeURIComponent(item.id)}` : `/scout/intake?item=${encodeURIComponent(item.id)}`,
         },
         canImport: item.action?.action_type === 'duplicate' || ((item.action?.action_type === 'move' || item.action?.action_type === 'rename') && item.state === 'failed'),
         updatedAt: item.updatedAt || Date.now(),
@@ -534,13 +588,22 @@ export class ActivityAggregator {
     }
 
     // Completed
-    if (item.state === 'complete') {
+    if (item.state === 'complete' && isPackParent(item)) {
+      return {
+        id: `ing_${item.id}`, rawId: item.id, title, entityType: 'ingest_item',
+        subtitle: 'Multi-book import', category: 'completed', status: 'completed',
+        updatedAt: item.updatedAt, completedAt: item.updatedAt,
+      };
+    }
+    const importOutcome = (this.deps.projectListing ?? projectImportOutcome)(item);
+    if (importOutcome) {
       return {
         id: `ing_${item.id}`,
         entityType: 'ingest_item',
         rawId: item.id,
         title,
-        subtitle: 'Shelved into library',
+        subtitle: importOutcome.label,
+        importOutcome,
         status: 'completed',
         category: 'completed',
         progress: { percent: 100 },
@@ -561,6 +624,7 @@ export class ActivityAggregator {
       entityType: 'torrent',
       rawId: torrent.hash,
       title: torrent.name,
+      source: 'qBittorrent',
       subtitle: `${speed}${torrent.eta > 0 && torrent.eta < 86400 ? ` · ETA ${Math.round(torrent.eta / 60)}m` : ''}`,
       status: 'running',
       category: 'in_progress',

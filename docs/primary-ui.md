@@ -28,6 +28,12 @@ Older home links with a chart tab or book anchor still open Charts. Redundant fl
 Compatibility redirects preserve encoded book and collection identifiers, query
 strings, hashes and router state for legacy bookmarks.
 
+## Import status and recovery
+
+Activity opens on All Operations. Transfer speed and ETA appear with the work in progress. A pack groups individual outcomes under its review. A failed lookup never invites a repeat move. **Imported** confirms the file operation. **Listed in Audiobookshelf** requires a unique match by destination path on the configured server and library. **Check again** only reads the listing. Older imports without evidence remain unconfirmed or unknown until verified.
+
+Use **Search again** for a failure before transfer. **Check transfer** opens the existing request when submission is uncertain. **Review in Intake** opens the affected record. Diagnostics & History lists the titles affected by batch Undo before confirmation.
+
 ## Settings behavior
 
 - Text changes are coalesced and stored after 700 ms; switches and selects are stored immediately.
@@ -62,6 +68,7 @@ npm test
 npm run build
 npm run verify:bundle
 npm run release:check
+npm run ui:browser -- --phase p6
 ```
 
-Use [Controlled live validation](controlled-live-validation.md) before and after a tagged deployment.
+See the [sample preview guide](product-preview.md) for browser setup and manual checks. Use [Controlled live validation](controlled-live-validation.md) before and after a tagged deployment.

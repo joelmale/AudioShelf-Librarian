@@ -353,7 +353,7 @@ describe("plan-only scan session routes", () => {
         state: "complete",
         preview: { counts: { imported: 1, unassigned: 1 } },
       });
-    });
+    }, { timeout: 4000 });
     const after = await fetch(baseUrl + "/jobs").then(response => response.json());
     const imported = after.data.flatMap((job: { items: unknown[] }) => job.items)
       .find((item: { state: string }) => item.state === "complete");

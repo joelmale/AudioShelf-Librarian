@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { errorMessage } from "@audioshelf/shared";
+import { errorMessage, type ImportOutcome } from "@audioshelf/shared";
 import { ArrowLeft, BookOpen, CheckCircle2, CircleAlert, Inbox, RefreshCw } from "lucide-react";
 import { IntakeArchiveHistory, IntakeCleanup, intakeRequest as collectionRequest } from "./IntakeCleanup.js";
 import { requestIntakePreview, type PreviewProgress } from "./intakePreviewRequest.js";
 import "./CollectionReviewPanel.css";
+import { ImportResult } from "../../features/activity/ImportResult.js";
 
 interface CollectionSummary {
   id: string;
@@ -35,6 +36,7 @@ interface Candidate extends BookGroup {
 }
 
 interface ImportProgress extends BookGroup {
+  importOutcome?: ImportOutcome;
   id: string;
   state: "pending" | "imported" | "held" | "failed";
   message?: string;
@@ -50,7 +52,7 @@ interface CollectionPreview {
   warnings: string[];
   progress: ImportProgress[];
   resolvedDuplicates?: (BookGroup & { id: string })[];
-  counts: { imported: number; held: number; failed: number; remaining: number; unassigned?: number };
+  counts: { imported: number; verified?: number; held: number; failed: number; remaining: number; unassigned?: number };
 }
 
 type ImportStatus =
@@ -340,6 +342,8 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
       <span><strong>{readyCount}</strong> Ready to import</span>
       <span><strong>{reviewCount}</strong> Needs review</span>
       <span><strong>{preview.counts.imported}</strong> Imported</span>
+      {(preview.counts.failed > 0 || preview.counts.held > 0) && <span>{preview.counts.held} held · {preview.counts.failed} failed · {preview.counts.remaining} remaining</span>}
+      {preview.counts.verified !== undefined && <span>{preview.counts.verified} listed in Audiobookshelf</span>}
       {confirmed.length > 0 && <span><strong>{confirmed.length}</strong> Duplicates resolved</span>}
       {unassigned.length > 0 && <span><strong>{unassigned.length}</strong> Unassigned files</span>}
     </div>
@@ -479,7 +483,15 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
     </section>}
     {preview.progress.some(group => group.state === "imported") && <details className="intake-disclosure intake-results">
       <summary>Imported books ({preview.counts.imported})</summary>
-      <ul>{preview.progress.filter(group => group.state === "imported").map(group => <li key={group.id}><strong>{group.title}</strong></li>)}</ul>
+      <ul>{preview.progress.filter(group => group.state === "imported").map(group => <li key={group.id}><strong>{group.title}</strong>
+        {group.importOutcome && <ImportResult outcome={group.importOutcome} onChecked={(outcome) => {
+          setPreview((current) => {
+            const progress = current.progress.map((book) => book.id === group.id ? { ...book, importOutcome: outcome } : book);
+            const verified = progress.filter((book) => book.importOutcome?.listing === "verified").length;
+            return { ...current, progress, counts: { ...current.counts, verified } };
+          });
+        }} />}
+      </li>)}</ul>
     </details>}
     {confirmed.length > 0 && <details className="intake-disclosure intake-results">
       <summary>Kept library copies ({confirmed.length})</summary>

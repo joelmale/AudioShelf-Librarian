@@ -85,6 +85,7 @@ export interface LogEntry {
 }
 
 export interface AcquisitionPipelineEntry {
+  importOutcome?: import('@audioshelf/shared').ImportOutcome;
   id: string;
   title: string;
   detail: string;
@@ -634,6 +635,8 @@ export type AcquisitionStatus =
   | 'needs_confirmation';
 
 export interface Acquisition {
+  importOutcome?: import('@audioshelf/shared').ImportOutcome;
+  importCounts?: { imported: number; verified: number };
   id: string;
   candidateId?: string | null;
   editionTitle: string;
@@ -683,6 +686,10 @@ export interface SourceSnapshotInfo {
 }
 
 export interface ActivityItem {
+  source?: string;
+  pack?: { id: string; books: { id: string; title: string; outcome?: import('@audioshelf/shared').ImportOutcome }[] };
+  importOutcome?: import('@audioshelf/shared').ImportOutcome;
+  importCounts?: { imported: number; verified: number };
   id: string;
   entityType: 'curator_op' | 'encode_job' | 'ingest_item' | 'torrent' | 'acquisition';
   rawId: string;
@@ -700,7 +707,7 @@ export interface ActivityItem {
   };
   error?: string;
   actionRequired?: {
-    type: 'review_intake' | 'dismiss_acquisition' | 'inspect_op' | 'retry_encode';
+    type: 'review_intake' | 'search_again' | 'check_transfer' | 'dismiss_acquisition' | 'inspect_op' | 'retry_encode';
     label: string;
     targetRoute?: string;
   };
@@ -855,6 +862,9 @@ export const api = {
   acquisitionPipeline: () => http<AcquisitionPipeline>('/librarian/downloads/pipeline'),
   dismissAcquisitionItem: (id: string) =>
     http<{ success: boolean }>(`/librarian/downloads/items/${encodeURIComponent(id)}/dismiss`, { method: 'POST' }),
+  reviewIntakeItem: (id: string) =>
+    http<{ success: true; data: { id: string; title: string; reason: string; source: string; target: string;
+      duplicate: boolean; canImport: boolean; collection: boolean } }>(`/librarian/ingest/items/${encodeURIComponent(id)}/review`),
   importIntakeItem: (id: string) =>
     http<{ success: boolean; warning?: string }>(`/librarian/ingest/items/${encodeURIComponent(id)}/import`, { method: 'POST' }),
   discardAcquisitionItem: (id: string) =>
@@ -900,7 +910,7 @@ export const api = {
       `/books?${new URLSearchParams(params).toString()}`
     ),
   bookTitles: () => http<string[]>('/books/titles'),
-  book: (id: string) => http<Book>(`/books/${id}`),
+  book: (id: string) => http<Book>(`/books/${encodeURIComponent(id)}`),
 
   tagStats: () =>
     http<{
@@ -924,7 +934,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  deleteBookTags: (id: string) => http<unknown>(`/books/${id}/tags`, { method: 'DELETE' }),
+  deleteBookTags: (id: string) => http<unknown>(`/books/${encodeURIComponent(id)}/tags`, { method: 'DELETE' }),
 
   enrichmentRun: (body: PipelineRunBody) =>
     http<{ operationId: string; status: string }>('/enrichment/run', {
@@ -1105,6 +1115,10 @@ export const api = {
     const qs = q.toString();
     return http<{ success: boolean; data: Acquisition[] }>(`/librarian/acquisitions${qs ? `?${qs}` : ''}`);
   },
+  recheckListing: (itemId: string) =>
+    http<{ success: true; data: import('@audioshelf/shared').ImportOutcome }>(
+      `/librarian/intake/${encodeURIComponent(itemId)}/recheck-listing`, { method: 'POST' },
+    ),
   candidateAcquisition: (candidateId: string) =>
     http<{ success: boolean; data: Acquisition | null }>(
       `/librarian/acquisitions/by-candidate/${encodeURIComponent(candidateId)}`,

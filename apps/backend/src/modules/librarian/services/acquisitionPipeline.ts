@@ -1,5 +1,7 @@
+import type { ImportOutcome } from "@audioshelf/shared";
 import type { IngestJob, IngestJobItem, IngestState } from "../ingestStore.js";
 import type { QbitTorrent } from "./qbittorrent.js";
+import { projectImportOutcome } from "./importListings.js";
 
 const PROCESSING_STATES = new Set<IngestState>([
   "discovered",
@@ -29,13 +31,15 @@ export interface AcquisitionPipelineSummary {
   downloading: Array<{ id: string; title: string; progress: number; detail: string; eta: number }>;
   processing: Array<{ id: string; title: string; detail: string; updatedAt: number }>;
   requiresInput: Array<{ id: string; title: string; detail: string; updatedAt: number }>;
-  shelved24h: Array<{ id: string; title: string; detail: string; updatedAt: number }>;
+  shelved24h: Array<{ id: string; title: string; detail: string; updatedAt: number; importOutcome: ImportOutcome }>;
+  verified24h: number;
 }
 
 export function buildAcquisitionPipeline(
   torrents: QbitTorrent[],
   jobs: IngestJob[],
   now = Date.now(),
+  projectListing = projectImportOutcome,
 ): AcquisitionPipelineSummary {
   const items = jobs.filter((job) => !job.planOnly).flatMap((job) => job.items);
   const downloading = torrents
@@ -71,13 +75,12 @@ export function buildAcquisitionPipeline(
 
   const cutoff = now - 24 * 60 * 60 * 1000;
   const shelved24h = items
-    .filter((item) => item.state === "complete" && item.updatedAt >= cutoff)
-    .map((item) => ({
-      id: item.id,
-      title: title(item),
-      detail: "Shelved successfully",
-      updatedAt: item.updatedAt,
-    }));
+    .filter((item) => item.updatedAt >= cutoff)
+    .flatMap((item) => {
+      const importOutcome = projectListing(item);
+      return importOutcome ? [{ id: item.id, title: title(item), detail: importOutcome.label, updatedAt: item.updatedAt, importOutcome }] : [];
+    });
 
-  return { downloading, processing, requiresInput, shelved24h };
+  const verified24h = shelved24h.filter(item => item.importOutcome.listing === "verified").length;
+  return { downloading, processing, requiresInput, shelved24h, verified24h };
 }

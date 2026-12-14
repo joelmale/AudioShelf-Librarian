@@ -9,6 +9,10 @@ AAC M4B against an imported MP3 set using the receipt, original file inventory,
 duration, ordered audio samples and decodable endpoints. Archive rechecks
 stream progress. Review duplicate editions and uncertain groups before archiving.
 
+## Product phases 0–3
+
+Activity groups collection results, distinguishes file imports from verified Audiobookshelf listings and links to recovery. The existing Spotlight home, Intake archive and duplicate decisions remain available. See [the validation plan](product-implementation-plan.md) and [offline preview](product-preview.md). Optional phases 4 and 5 remain deferred pending operator evidence.
+
 ## Intake cleanup
 
 Intake now separates source review, duplicate decisions, and reversible cleanup.

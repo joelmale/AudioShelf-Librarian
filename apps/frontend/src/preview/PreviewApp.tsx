@@ -47,6 +47,12 @@ function useIsMobile() {
   return isMobile;
 }
 
+function DetailRedirect({ to }: { to: string }) {
+  const { pathname } = useLocation();
+  // Use the original path segment to preserve encoded slashes and percent signs.
+  return <PreserveRedirect to={to} tail={`/${pathname.split("/").filter(Boolean).at(-1)}`} />;
+}
+
 function PreserveRedirect({ to, tail = "" }: { to: string; tail?: string }) {
   const location = useLocation();
   return <Navigate to={{ pathname: `${to}${tail}`, search: location.search, hash: location.hash }} state={location.state} replace />;
@@ -196,9 +202,9 @@ function PreviewShell() {
           <Route path="discover/search" element={<DeferredRoute label="source search"><ScoutPage mode="search"/></DeferredRoute>}/>
           <Route path="saved" element={<PreserveRedirect to="/discover/saved" />}/>
           <Route path="scout/saved" element={<PreserveRedirect to="/discover/saved" />}/>
-          <Route path="scout/trends" element={<DeferredRoute label="Scout"><ScoutPage mode="trends"/></DeferredRoute>}/>
-          <Route path="scout/search" element={<DeferredRoute label="Scout"><ScoutPage mode="search"/></DeferredRoute>}/>
-          <Route path="scout/recommendations" element={<DeferredRoute label="recommendations"><ScoutPage mode="recommendations"/></DeferredRoute>}/>
+          <Route path="scout/trends" element={<PreserveRedirect to="/discover/charts" />}/>
+          <Route path="scout/search" element={<PreserveRedirect to="/discover/search" />}/>
+          <Route path="scout/recommendations" element={<PreserveRedirect to="/discover/for-you" />}/>
           <Route path="scout/intake" element={<DeferredRoute label="intake"><ScoutPage mode="intake"/></DeferredRoute>}/>
           <Route path="acquire/downloads" element={<PreserveRedirect to="/activity" />}/>
           <Route path="acquire/intake" element={<PreserveRedirect to="/scout/intake" />}/>
@@ -213,15 +219,15 @@ function PreviewShell() {
           <Route path="library/manage/audio" element={<DeferredRoute label="audio conversion"><CuratePage section="audio"/></DeferredRoute>}/>
           <Route path="library/manage/audio/jobs" element={<DeferredRoute label="encode history"><div className="v2-page v2-curate-surface"><JobDetailPage backPath="/library/manage/audio"/></div></DeferredRoute>}/>
           <Route path="library/manage/health" element={<DeferredRoute label="library health"><HealthReportPage/></DeferredRoute>}/>
-          <Route path="curate/review" element={<DeferredRoute label="Curate"><CuratePage section="books"/></DeferredRoute>}/>
-          <Route path="curate/books/:id" element={<DeferredRoute label="book details"><div className="v2-page v2-curate-surface"><BookDetail backPath="/curate/review"/></div></DeferredRoute>}/>
-          <Route path="curate/encode" element={<DeferredRoute label="M4B candidates"><CuratePage section="encode"/></DeferredRoute>}/>
-          <Route path="curate/encode/jobs" element={<DeferredRoute label="encode history"><div className="v2-page v2-curate-surface"><JobDetailPage backPath="/curate/encode"/></div></DeferredRoute>}/>
-          <Route path="curate/collections" element={<DeferredRoute label="collections"><CuratePage section="collections"/></DeferredRoute>}/>
-          <Route path="curate/collections/:id" element={<DeferredRoute label="collection details"><div className="v2-page v2-curate-surface"><CollectionDetail collectionsPath="/curate/collections" booksPath="/curate/books"/></div></DeferredRoute>}/>
-          <Route path="curate/tags" element={<DeferredRoute label="tags"><CuratePage section="tags"/></DeferredRoute>}/>
-          <Route path="curate/health" element={<DeferredRoute label="library health"><HealthReportPage/></DeferredRoute>}/>
-          <Route path="curate/realign" element={<DeferredRoute label="realign"><CuratePage section="realign"/></DeferredRoute>}/>
+          <Route path="curate/review" element={<PreserveRedirect to="/library/books" />}/>
+          <Route path="curate/books/:id" element={<DetailRedirect to="/library/books" />}/>
+          <Route path="curate/encode" element={<PreserveRedirect to="/library/manage/audio" />}/>
+          <Route path="curate/encode/jobs" element={<PreserveRedirect to="/library/manage/audio/jobs" />}/>
+          <Route path="curate/collections" element={<PreserveRedirect to="/library/collections" />}/>
+          <Route path="curate/collections/:id" element={<DetailRedirect to="/library/collections" />}/>
+          <Route path="curate/tags" element={<PreserveRedirect to="/library/manage/metadata" />}/>
+          <Route path="curate/health" element={<PreserveRedirect to="/library/manage/health" />}/>
+          <Route path="curate/realign" element={<PreserveRedirect to="/library/manage/files" />}/>
           <Route path="process/scan" element={<PreserveRedirect to="/scout/intake" />}/>
           <Route path="process/review" element={<PreserveRedirect to="/scout/intake" />}/>
           <Route path="process/organize" element={<PreserveRedirect to="/scout/intake" />}/>

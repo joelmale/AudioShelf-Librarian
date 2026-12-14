@@ -2,10 +2,10 @@ import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import type { Book, OrganizationAction } from "@audioshelf/shared";
+import type { Book, ImportOutcome, OrganizationAction } from "@audioshelf/shared";
 import { errorCode, errorMessage } from "@audioshelf/shared";
 import { assertContained, PathSecurityError } from "../../../security/paths.js";
-import type { IngestStore } from "../ingestStore.js";
+import type { IngestJobItem, IngestStore } from "../ingestStore.js";
 import type { IngestRunner } from "./ingestRunner.js";
 import { analyzeCollection, type CollectionCandidate, type CollectionPreview } from "./collectionAnalyzer.js";
 import { AUDIO_EXTENSIONS } from "./audioLayout.js";
@@ -46,6 +46,7 @@ export class CollectionConflict extends Error {}
 
 interface CollectionReviewDeps {
   store: IngestStore;
+  projectListing?: (item: IngestJobItem) => ImportOutcome | undefined;
   runner: Pick<IngestRunner, "importActions">;
   scan: (stage: string) => Promise<Book>;
   organize: (book: Book) => Promise<OrganizationAction & { duplicatePath?: string }>;
@@ -406,9 +407,15 @@ export class CollectionReview {
       candidates.push({ ...candidate, duplicate, ready, batchReady, decisionToken,
         duplicateSource: duplicate ? action.duplicate_abs_item_id ? "Audiobookshelf" : "Library folder" : undefined });
     }
+    const progress = record.groups.map(({ id, title, author, files, state, message, itemId }) => {
+      const item = itemId && state === "imported" ? this.deps.store.getItem(itemId) : undefined;
+      const importOutcome = item && this.deps.projectListing?.(item);
+      return { id, title, author, files, state, message: importOutcome ? importOutcome.warning : message, importOutcome };
+    });
     const counts = {
       imported: record.groups.filter(group => group.state === "imported").length,
       resolved: duplicates.length,
+      verified: progress.filter(group => group.importOutcome?.listing === "verified").length,
       held: record.groups.filter(group => group.state === "held").length,
       failed: record.groups.filter(group => group.state === "failed").length,
       remaining: preview.candidates.filter(candidate => !isResolved(candidate)).length,
@@ -416,8 +423,6 @@ export class CollectionReview {
       incomplete: preview.incompleteInventory,
     };
 
-    const progress = record.groups.map(({ id, title, author, files, state, message }) =>
-      ({ id, title, author, files, state, message }));
     const warnings = [...preview.warnings, ...expired.map(group => `Files changed for "${group.title}". Review the new grouping before importing.`)];
     const resolvedDuplicates = duplicates.map(({ id, title, author, files }) => ({ id, title, author, files }));
     return { libraryAvailable, fingerprint: preview.fingerprint, unassigned: preview.unassigned, extras: preview.extras, warnings, candidates, progress, counts, resolvedDuplicates };

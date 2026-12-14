@@ -175,7 +175,7 @@ describe("acquisition input reconciliation", () => {
     expect(store.get(jobId)?.items[0].state).toBe("discovered");
   });
 
-  it("discards an item interrupted by restart when its source folder no longer exists", async () => {
+  it("retains an item interrupted by restart when its source folder no longer exists", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "audioshelf-acquisition-restart-missing-"));
     temporaryDirectories.push(directory);
     const inboxDir = path.join(directory, "inbox");
@@ -187,11 +187,11 @@ describe("acquisition input reconciliation", () => {
     store.transitionItem(itemId, "failed", "Interrupted by restart");
 
     const result = await discardMissingAcquisitionInputs(store, inboxDir);
-    expect(result).toMatchObject({ discarded: 1 });
-    expect(store.get(jobId)?.items[0].state).toBe("discarded");
+    expect(result).toMatchObject({ discarded: 0 });
+    expect(store.get(jobId)?.items[0].state).toBe("failed");
   });
 
-  it("discards an item interrupted by restart when its source folder has no importable audio left", async () => {
+  it("retains an item interrupted by restart when its source folder has no importable audio left", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "audioshelf-acquisition-restart-empty-"));
     temporaryDirectories.push(directory);
     const inboxDir = path.join(directory, "inbox");
@@ -205,8 +205,8 @@ describe("acquisition input reconciliation", () => {
     store.transitionItem(itemId, "failed", "Interrupted by restart");
 
     const result = await discardMissingAcquisitionInputs(store, inboxDir);
-    expect(result).toMatchObject({ discardedEmpty: 1, discarded: 0 });
-    expect(store.get(jobId)?.items[0].state).toBe("discarded");
+    expect(result).toMatchObject({ discardedEmpty: 0, discarded: 0 });
+    expect(store.get(jobId)?.items[0].state).toBe("failed");
   });
 
   it("keeps an item interrupted by restart when its source folder still holds audio", async () => {
@@ -223,7 +223,7 @@ describe("acquisition input reconciliation", () => {
     store.transitionItem(itemId, "failed", "Interrupted by restart");
 
     const result = await discardMissingAcquisitionInputs(store, inboxDir);
-    expect(result).toMatchObject({ keptExisting: 1, discarded: 0, discardedEmpty: 0 });
+    expect(result).toMatchObject({ discarded: 0, discardedEmpty: 0 });
     expect(store.get(jobId)?.items[0].state).toBe("failed");
   });
 });

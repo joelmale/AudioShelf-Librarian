@@ -56,6 +56,23 @@ afterEach(async () => {
 });
 
 describe("AudiobookSearch", () => {
+  it("shows owned title evidence before offering other releases and retains pending requests", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({
+      ownedBookId: "owned/1",
+      results: [{ title: "Edition one", url: "one", pendingId: "pending" }, { title: "Edition two", url: "two" }],
+    })));
+    await renderComponent(["/discover/search?q=Example&candidateId=sample&title=Example&author=A"]);
+    await flushEffects();
+    expect(fetchMock.mock.calls[0][0]).toContain("candidateId=sample&title=Example&author=A");
+    expect(container.querySelector('a[href="/library/books/owned%2F1"]')).toBeTruthy();
+    expect(container.textContent).not.toContain("Download via");
+    const compare = Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Show other editions");
+    await act(async () => compare!.click());
+    expect(container.querySelector('a[href="/activity/pending"]')).toBeTruthy();
+    expect(container.textContent?.match(/Download via/g)).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("does not claim no results when query is unsubmitted", async () => {
     await renderComponent();
     await flushEffects();
