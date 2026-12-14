@@ -9,6 +9,7 @@ import type { IngestJobItem, IngestStore } from "../ingestStore.js";
 import type { IngestRunner } from "./ingestRunner.js";
 import { analyzeCollection, type CollectionCandidate, type CollectionPreview } from "./collectionAnalyzer.js";
 import { AUDIO_EXTENSIONS } from "./audioLayout.js";
+import { verifyConvertedCollectionAudio } from "./collectionConversion.js";
 
 export const COLLECTION_STAGING = ".collection-staging";
 const RECEIPT = ".audioshelf-collection-receipt";
@@ -334,14 +335,24 @@ export class CollectionReview {
       blockers.push("Resolve all remaining audio and finish pending imports before archiving this folder.");
     }
     const library = await fs.realpath(this.deps.library()).catch(() => undefined);
+    const sourceInventory = new Map(preview.files.map(file => [file.path, file]));
     for (const group of imported) {
       signal?.throwIfAborted();
       const item = group.itemId ? this.deps.store.getItem(group.itemId) : undefined;
-      const target = library && item?.state === "complete"
-        ? await assertContained(item.action.target_path, library, { mustExist: true }).catch(() => undefined) : undefined;
-      if (!library || !target || within(target, source) || groupFingerprint(preview, group) !== group.fingerprint
-        || !await this.hasReceipt(target, tokenFor(source, group), library)
-        || !await this.hasAudio(target, group, preview.files, library).catch(() => false)) {
+      const configuredTarget = item?.state === "complete" ? item.action.target_path : undefined;
+      const target = library && configuredTarget
+        ? await assertContained(configuredTarget, library, { mustExist: true }).catch(() => undefined) : undefined;
+      const receipt = tokenFor(source, group);
+      if (!library || !target || !configuredTarget || within(target, source) || groupFingerprint(preview, group) !== group.fingerprint
+        || !await this.hasReceipt(target, receipt, library)) {
+        blockers.push(`Could not verify the imported library copy of “${group.title}”.`);
+        continue;
+      }
+      if (await this.hasAudio(target, group, preview.files, library).catch(() => false)) continue;
+      const tracks = group.files.map(file => sourceInventory.get(file)).filter(file => file !== undefined);
+      if (tracks.length !== group.files.length || path.relative(configuredTarget, target)
+        || !await verifyConvertedCollectionAudio({ source, tracks, target, library, signal })
+        || !await this.hasReceipt(target, receipt, library)) {
         blockers.push(`Could not verify the imported library copy of “${group.title}”.`);
       }
     }
@@ -382,16 +393,18 @@ export class CollectionReview {
       signal?.throwIfAborted();
       onProgress?.("books", candidates.length, preview.candidates.length);
       if (isResolved(candidate) || (candidate.requiresAllTracks && candidate.files.some(file => reserved.has(file)))) {
-        candidates.push({ ...candidate, ready: false, duplicate: undefined, decisionToken: undefined });
+        candidates.push({ ...candidate, ready: false, batchReady: false, duplicate: undefined, decisionToken: undefined });
         continue;
       }
       const action = await this.candidateAction(source, candidate);
       const duplicate = action.action_type === "duplicate" ? action.reason : undefined;
-      const ready = libraryAvailable && !preview.incompleteInventory && candidate.autoImportEligible
+      const available = libraryAvailable && !preview.incompleteInventory
         && !candidate.files.some(file => reserved.has(file))
         && (action.action_type === "move" || action.action_type === "rename");
+      const ready = available && candidate.autoImportEligible;
+      const batchReady = available && Boolean(candidate.selectionEligible);
       const decisionToken = duplicate ? (await this.duplicateEvidence(source, candidate, action)).token : undefined;
-      candidates.push({ ...candidate, duplicate, ready, decisionToken,
+      candidates.push({ ...candidate, duplicate, ready, batchReady, decisionToken,
         duplicateSource: duplicate ? action.duplicate_abs_item_id ? "Audiobookshelf" : "Library folder" : undefined });
     }
     const progress = record.groups.map(({ id, title, author, files, state, message, itemId }) => {

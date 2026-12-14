@@ -8,11 +8,14 @@ import { IngestStore } from "../ingestStore.js";
 import { IngestRunner, placeholderAction } from "./ingestRunner.js";
 import { COLLECTION_REVIEW_REASON } from "./audioLayout.js";
 import { COLLECTION_STAGING, CollectionConflict, CollectionReview } from "./collectionReview.js";
+import { verifyConvertedCollectionAudio } from "./collectionConversion.js";
 
 vi.mock("music-metadata", async importOriginal => {
   const actual = await importOriginal<typeof import("music-metadata")>();
   return { ...actual, parseBlob: vi.fn(actual.parseBlob) };
 });
+
+vi.mock("./collectionConversion.js", () => ({ verifyConvertedCollectionAudio: vi.fn() }));
 
 let sandbox: string;
 let inbox: string;
@@ -85,6 +88,7 @@ function harness(execute = async (action: OrganizationAction) => {
 
 beforeEach(async () => {
   vi.mocked(parseBlob).mockReset();
+  vi.mocked(verifyConvertedCollectionAudio).mockReset().mockResolvedValue(false);
   sandbox = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "collection-review-")));
   inbox = path.join(sandbox, "inbox");
   source = path.join(inbox, "Collection");
@@ -103,6 +107,70 @@ afterEach(async () => {
 });
 
 describe("collection import review", () => {
+  it("offers corroborated narrated groups for selection only after duplicate checks and never unattended", async () => {
+    vi.mocked(parseBlob).mockImplementation(async blob => ({
+      common: JSON.parse(new TextDecoder().decode(await blob.slice().arrayBuffer())),
+      format: { duration: 2000, tagTypes: [], trackInfo: [] }, native: {}, quality: { warnings: [] },
+    }));
+    const folder = "A Walk by Writer (1999) Read by Reader";
+    const files = [1, 2].map(n => folder + "/A Walk " + n + ".mp3");
+    for (const file of files) await fixture(file, JSON.stringify({ album: "A Walk", artist: "Writer" }));
+    const { review, executeAction } = harness();
+    const unavailable = await review.preview(source, undefined, false);
+    expect(unavailable.candidates.find(c => c.title === "A Walk")?.batchReady).toBe(false);
+    const duplicate = harness(undefined, { title: "A Walk", target: path.join(library, "A Walk") });
+    expect((await duplicate.review.preview(source)).candidates.find(c => c.title === "A Walk"))
+      .toMatchObject({ batchReady: false, duplicate: "match check" });
+    const preview = await review.approve(source, null, null);
+    expect(executeAction).not.toHaveBeenCalled();
+    expect(preview.candidates.find(c => c.title === "A Walk")).toMatchObject({ batchReady: true, ready: false, files });
+    await expect(review.approve(source, preview.fingerprint, [{ title: "A Walk", author: "Writer", files: files.slice(1) }]))
+      .rejects.toThrow("Keep all tracks");
+    expect(executeAction).not.toHaveBeenCalled();
+    const result = await review.approve(source, preview.fingerprint, [{ title: "A Walk", author: "Writer", files }]);
+    expect(result.counts.imported).toBe(1);
+    expect(result.candidates.find(c => c.title === "A Walk")?.batchReady).toBe(false);
+    expect(executeAction.mock.calls[0][0].book).toMatchObject({ authors: ["Writer"], narrator: "Reader" });
+  });
+
+  it("allows a verified conversion only with the current source fingerprint and import receipt", async () => {
+    const { review } = harness();
+    const preview = await review.preview(source);
+    await review.approve(source, preview.fingerprint, [first, second]);
+    const expected = await review.cleanupCoverage(source);
+    expect(expected.blockers).toEqual([]);
+    expect(verifyConvertedCollectionAudio).not.toHaveBeenCalled();
+
+    const directory = path.join(library, first.title);
+    await fs.unlink(path.join(directory, "00001 - 02.mp3"));
+    await fs.unlink(path.join(directory, "00002 - 01.mp3"));
+    await fs.writeFile(path.join(directory, "Converted.m4b"), "converted audio");
+    expect((await review.cleanupCoverage(source)).blockers).toEqual([
+      expect.stringMatching(/imported library copy/),
+    ]);
+    vi.mocked(verifyConvertedCollectionAudio).mockResolvedValue(true);
+    expect((await review.cleanupCoverage(source)).blockers).toEqual([]);
+    expect(verifyConvertedCollectionAudio).toHaveBeenLastCalledWith(expect.objectContaining({
+      source, target: directory, library, tracks: first.files.map(file => expect.objectContaining({ path: file })),
+    }));
+
+    vi.mocked(verifyConvertedCollectionAudio).mockClear();
+    const receipt = path.join(directory, ".audioshelf-collection-receipt");
+    const receiptContents = await fs.readFile(receipt);
+    await fs.unlink(receipt);
+    expect((await review.cleanupCoverage(source)).blockers).toEqual([
+      expect.stringMatching(/imported library copy/),
+    ]);
+    expect(verifyConvertedCollectionAudio).not.toHaveBeenCalled();
+
+    await fs.writeFile(receipt, receiptContents);
+    await fixture(first.files[0], "changed original");
+    expect((await review.cleanupCoverage(source)).blockers).toEqual([
+      expect.stringMatching(/imported library copy/),
+    ]);
+    expect(verifyConvertedCollectionAudio).not.toHaveBeenCalled();
+  });
+
   it("keeps a restored collection ledger separate from later folders and superseded hold records", async () => {
     const reason = "collection review";
     const original = store.addItem(store.create(source), placeholderAction(source, reason));

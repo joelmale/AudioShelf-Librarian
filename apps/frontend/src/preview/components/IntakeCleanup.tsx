@@ -67,12 +67,11 @@ export function IntakeCleanup({ url, onBack, onArchived }: {
     setError("");
     try {
       if (token) {
-        const archived = await intakeRequest<ArchiveItem>(url, {
-          method: "POST",
-          signal: current.signal,
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token }),
-        });
+        const archived = await requestIntakePreview<ArchiveItem>(url, current.signal, "archive request", progress => {
+          if (progress.phase === "audio") setStatus(progress.processed === progress.total
+            ? "Verifying library copies before archiving…"
+            : "Rechecked " + progress.processed.toLocaleString() + " of " + progress.total.toLocaleString() + " audio files…");
+        }, { token });
         if (!current.signal.aborted) onArchived(archived.title);
       } else {
         const data = await requestCleanupPreview(url, current.signal, setStatus);

@@ -34,6 +34,17 @@ afterEach(async () => {
   await fs.rm(sandbox, { recursive: true, force: true });
 });
 
+it("stops an interrupted archive recheck before binding or moving the source", async () => {
+  const service = archive();
+  const { token } = await service.preview(source, "Collection");
+  const controller = new AbortController();
+  const bind = vi.fn();
+  torrentBlocker.mockImplementationOnce(async () => { controller.abort(); return undefined; });
+  await expect(service.archive(source, "Collection", token!, bind, controller.signal)).rejects.toThrow();
+  expect(bind).not.toHaveBeenCalled();
+  expect(await fs.readFile(path.join(source, "book.mp3"), "utf8")).toBe("audio");
+});
+
 it("archives the complete folder and restores the same data after a service restart", async () => {
   await fs.writeFile(path.join(source, ".DS_Store"), "sidecar");
   const service = archive();

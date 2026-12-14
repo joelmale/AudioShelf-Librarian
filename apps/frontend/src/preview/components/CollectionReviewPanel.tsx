@@ -30,6 +30,7 @@ interface Candidate extends BookGroup {
   decisionToken?: string;
   duplicateSource?: "Audiobookshelf" | "Library folder";
   ready?: boolean;
+  batchReady?: boolean;
   autoImportEligible?: boolean;
   requiresAllTracks?: boolean;
 }
@@ -83,7 +84,7 @@ function requestCollectionPreview(url: string, signal: AbortSignal, onProgress: 
 }
 
 function readyForSelection(draft: Draft): boolean {
-  return Boolean(draft.suggestion?.ready && !draft.suggestion.duplicate
+  return Boolean((draft.suggestion?.ready || draft.suggestion?.batchReady) && !draft.suggestion.duplicate
     && draft.title === draft.suggestion.title && draft.author === draft.suggestion.author);
 }
 
@@ -157,6 +158,7 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
   }] : []);
   const confirmed = preview.resolvedDuplicates ?? [];
   const readyCount = drafts.filter(readyForSelection).length;
+  const needsConfirmation = drafts.some(draft => readyForSelection(draft) && !draft.suggestion?.ready);
   const reserved = reservedFiles(preview);
   const savedOrders = new Set([...preview.progress, ...confirmed].map(group => JSON.stringify(group.files)));
   const partialRecordings = preview.candidates.filter(candidate => candidate.requiresAllTracks
@@ -374,7 +376,8 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
       <fieldset className="intake-review-form" disabled={busy || refreshRequired}>
         {(drafts.length > duplicateDrafts.length || approved.length > 0) && <div className="intake-review-toolbar">
           <h3>Books in this collection</h3>
-          {readyCount > 0 && <button type="button" className="glass-button" onClick={() => void submit(null)}>Import clear matches ({Math.min(readyCount, MAX_SELECTED_BOOKS)})</button>}
+          {needsConfirmation && <p className="intake-muted">Select clear matches, check the selected books, then choose Import selected books. Narrated releases need your confirmation.</p>}
+          {readyCount > 0 && !needsConfirmation && <button type="button" className="glass-button" onClick={() => void submit(null)}>Import clear matches ({Math.min(readyCount, MAX_SELECTED_BOOKS)})</button>}
           <button type="button" className="v2-button-secondary" disabled={!readyCount} onClick={() => {
             setDrafts(current => {
               const ids = new Set(current.filter(readyForSelection).slice(0, MAX_SELECTED_BOOKS).map(draft => draft.id));
@@ -429,7 +432,7 @@ function CollectionReview({ collection, initialPreview, onBack, onArchived, open
                 {draft.suggestion?.narrator && <> · Read by {draft.suggestion.narrator}</>}
                 {draft.suggestion?.duration !== undefined && <> · {Math.max(1, Math.round(draft.suggestion.duration / 60))} min</>}
               </p>
-              {(draft.suggestion?.duplicate || draft.suggestion?.reviewReason || draft.suggestion?.autoImportEligible === false) && <p className="intake-notice-warning">
+              {!ready && (draft.suggestion?.duplicate || draft.suggestion?.reviewReason || draft.suggestion?.autoImportEligible === false) && <p className="intake-notice-warning">
                 {draft.suggestion.duplicateSource && <><strong>{draft.suggestion.duplicateSource} match</strong><br /></>}
                 {draft.suggestion.duplicate ?? draft.suggestion.reviewReason ?? "Confirm the metadata and that all parts of the book are present."}
               </p>}

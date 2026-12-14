@@ -23,6 +23,9 @@ async function main() {
   // express instance here, so the header was still going out in production.
   // Confirmed by the DAST baseline scan (ZAP rule 10037).
   app.disable('x-powered-by');
+  // Explicit approval includes every selected relative track path. Large
+  // multipart collections exceed the default JSON limit even in one batch.
+  app.post("/api/librarian/collections/:id", express.json({ limit: "1mb" }));
   app.use(express.json());
 
   // Mount unified API

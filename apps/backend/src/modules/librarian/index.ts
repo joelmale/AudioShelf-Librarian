@@ -413,12 +413,12 @@ export function createLibrarianRouter(
     if (archiveBusy()) { res.status(409).json({ error: "Wait for current intake operations to finish." }); return; }
     archiveActive = true;
     try {
-      res.json({ data: await inboxArchive.archive(item.action.source_path, item.action.book.title, request.data.token, source => {
-        if (item.state !== "complete") ingestStore.transitionItem(item.id, "complete");
-        ingestStore.bindArchiveToSource(source, item.id, COLLECTION_REVIEW_REASON);
-      }) });
+      await sendIntakePreview(req, res, { phase: "inventory" }, (signal, update) =>
+        inboxArchive.archive(item.action.source_path, item.action.book.title, request.data.token, source => {
+          if (item.state !== "complete") ingestStore.transitionItem(item.id, "complete");
+          ingestStore.bindArchiveToSource(source, item.id, COLLECTION_REVIEW_REASON);
+        }, signal, (processed, total) => update({ phase: "audio", processed, total })), archiveProblem);
     }
-    catch (error) { archiveError(res, error); }
     finally { archiveActive = false; }
   });
 

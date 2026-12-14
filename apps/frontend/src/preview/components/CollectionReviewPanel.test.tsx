@@ -224,6 +224,21 @@ describe("Collection review", () => {
     expect(document.body.textContent).toContain("Possible duplicate");
     expect(button("Import selected books (1)").disabled).toBe(false);
   });
+  it("requires confirmation of narrated matches alongside automatic books before submitting", async () => {
+    const narrated = { ...alpha, ready: false, batchReady: true, autoImportEligible: false };
+    const requests = await openReview({ ...preview, candidates: [narrated, { ...beta, ready: true }] });
+    expect(document.body.textContent).not.toContain("Import clear matches");
+    expect(document.body.textContent).toContain("Narrated releases need your confirmation");
+    const before = requests.mock.calls.length;
+    await click(button("Select clear matches (2)"));
+    expect(checkbox("Select for import", group("Alpha")).checked).toBe(true);
+    expect(checkbox("Select for import", group("Beta")).checked).toBe(true);
+    expect(requests.mock.calls).toHaveLength(before);
+    expect(button("Import selected books (2)").disabled).toBe(false);
+    await click(checkbox("Select for import", group("Beta")));
+    expect(button("Import selected books (1)").disabled).toBe(false);
+  });
+
   it("uses fresh duplicate and readiness evidence when the source has not changed", async () => {
     const fetchMock = await openReview({ ...preview, candidates: [{ ...alpha, ready: true }, beta] });
     expect(button("Select clear matches (1)").disabled).toBe(false);
@@ -340,7 +355,9 @@ describe("Collection review", () => {
     await click(button("Recheck cleanup"));
     fetchMock.mockResolvedValueOnce(response("The source changed.", 409));
     await click(button("Move to archive"));
-    expect(fetchMock).toHaveBeenLastCalledWith(cleanupUrl, expect.objectContaining({ method: "POST", body: '{"token":"stale"}' }));
+    expect(fetchMock).toHaveBeenLastCalledWith(cleanupUrl, expect.objectContaining({
+      method: "POST", body: '{"token":"stale"}', headers: { Accept: "application/x-ndjson", "Content-Type": "application/json" },
+    }));
     expect(button("Move to archive").disabled).toBe(true);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("The source changed.");
     fetchMock.mockResolvedValueOnce(response({ ...plan, token: "fresh" }));
