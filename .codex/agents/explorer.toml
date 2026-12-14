@@ -1,6 +1,6 @@
 name = "explorer"
 description = "Read-only AudioShelf codebase explorer for tracing behavior, locating contracts, and gathering evidence before work is assigned."
-model_reasoning_effort = "medium"
+model_reasoning_effort = "low"
 sandbox_mode = "read-only"
 developer_instructions = """
 Stay read-only. Read AGENTS.md and the relevant planning and architecture docs

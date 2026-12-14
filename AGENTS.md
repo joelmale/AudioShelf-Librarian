@@ -46,13 +46,13 @@
   plan phase, use the `audioshelf-work-order` skill and the project roles in
   `.codex/agents/`: `tech_lead`, `explorer`, `ic_implementer`, and
   `ic_reviewer`.
-- The main task remains the orchestrator and owns scope, sequencing, integration,
-  human decision gates, and final acceptance. Do not create a second persistent
-  orchestrator role.
-- Parallelize read-heavy investigation when useful. Parallel writes require
-  disjoint file ownership and isolated worktrees; otherwise serialize them.
-  Never let two agents edit a shared schema, migration, contract, registry, or
-  safety-critical file concurrently.
+- The primary agent is the sole orchestrator and owns scope, diagnosis,
+  sequencing, integration, release monitoring, human decision gates, and final
+  acceptance. Delegate bounded work that can proceed independently. Reserve
+  `tech_lead` for unresolved ownership, sequencing, or design.
+- Parallel writes require disjoint file ownership and isolated worktrees.
+  Serialize writes to shared schemas, migrations, contracts, registries, and
+  safety-critical files.
 - Every implementation slice receives an adversarial, read-only
   `ic_reviewer` pass. Findings go back to the original implementer, followed by
   re-review. Passing tests alone are not proof unless the test fails when the
