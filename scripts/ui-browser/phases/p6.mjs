@@ -457,6 +457,13 @@ async function auditJourneys(page, origin, viewport, report, outputDir) {
   const count = await savedItems.count();
   assert(count >= 1, `Expected at least 1 saved candidate, found ${count}`);
   log(`Verified Saved candidates view: ${count} candidates rendered with intent badges`);
+  assert(await savedItems.evaluateAll(cards => cards.every(card => {
+    const bounds = card.getBoundingClientRect();
+    return [...card.querySelectorAll(".saved-card-footer button, .saved-card-footer a")].every(control => {
+      const rect = control.getBoundingClientRect();
+      return rect.left >= bounds.left && rect.right <= bounds.right && rect.bottom <= bounds.bottom;
+    });
+  })), "Saved actions must stay inside their own card");
   const sampleCard = savedItems.filter({ hasText: sampleTitle });
   await sampleCard.getByRole("button", { name: "Find", exact: true }).click();
   await page.waitForURL(url => url.pathname === "/discover/search" && url.searchParams.get("candidateId") === sampleCandidateId);

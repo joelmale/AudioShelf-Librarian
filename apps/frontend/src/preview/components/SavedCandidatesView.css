@@ -141,7 +141,7 @@
 
 .saved-candidates-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr));
   gap: 14px;
 }
 
@@ -293,6 +293,7 @@
 
 .saved-card-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -302,6 +303,7 @@
 
 .saved-triage-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
@@ -505,10 +507,4 @@
   font-size: 11px;
   color: #fde68a;
   text-decoration: underline;
-}
-
-@media (max-width: 480px) {
-  .saved-candidates-grid {
-    grid-template-columns: 1fr;
-  }
 }
