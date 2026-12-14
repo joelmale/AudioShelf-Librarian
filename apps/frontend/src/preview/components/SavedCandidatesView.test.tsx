@@ -291,7 +291,10 @@ describe("SavedCandidatesView", () => {
     await flushPromises();
 
     expect(currentLocation?.pathname).toBe("/discover/search");
-    expect(currentLocation?.search).toBe("?q=The%20Way%20of%20Kings%20Brandon%20Sanderson&candidateId=cand_apple_12345");
+    expect(Object.fromEntries(new URLSearchParams(currentLocation?.search))).toEqual({
+      q: "The Way of Kings Brandon Sanderson", candidateId: "cand_apple_12345",
+      title: "The Way of Kings", author: "Brandon Sanderson", returnTo: "/discover/saved",
+    });
   });
 
   it("renders live acquisition progress and badges", async () => {
@@ -357,11 +360,11 @@ describe("SavedCandidatesView", () => {
     await flushPromises();
 
     expect(container.textContent).toContain("Downloading 65%");
-    expect(container.textContent).toContain("Shelved");
+    expect(container.textContent).toContain("Imported · listing unknown");
     expect(container.querySelector(".saved-acquisition-progress-bar")).not.toBeNull();
   });
 
-  it("handles failed acquisition with retry trigger", async () => {
+  it("routes failed acquisitions to review without resubmitting", async () => {
     let retryCalled = false;
     fetchMock.mockImplementation(async (url: string | URL) => {
       const urlStr = String(url);
@@ -423,14 +426,9 @@ describe("SavedCandidatesView", () => {
     expect(container.textContent).toContain("Connection timed out");
 
     const retryBtn = container.querySelector<HTMLButtonElement>(".saved-acquisition-retry-btn");
-    expect(retryBtn).not.toBeNull();
-
-    await act(async () => {
-      retryBtn?.click();
-    });
-    await flushPromises();
-
-    expect(retryCalled).toBe(true);
+    expect(retryBtn).toBeNull();
+    expect(container.querySelector('.saved-acquisition-action-row a')?.getAttribute('href')).toBe('/activity/acq_fail_1');
+    expect(retryCalled).toBe(false);
   });
 
   it("displays conflict banner when set intent hits revision conflict", async () => {

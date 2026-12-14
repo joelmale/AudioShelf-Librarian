@@ -66,6 +66,9 @@ jobs:
             npm run release:check
           fi
 
+      - name: Browser acceptance
+        uses: ./.github/actions/browser-check
+
       # Install the cosign tool except on PR
       # https://github.com/sigstore/cosign-installer
       - name: Install cosign
@@ -109,20 +112,50 @@ jobs:
             type=raw,value=beta,enable=${{ github.ref == 'refs/heads/feat/librarian-engine' }}
             type=raw,value=ui-preview,enable=${{ github.event_name == 'push' && github.ref == 'refs/heads/codex/ui-simplification' }}
           labels: |
-            org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}
+            org.opencontainers.image.revision=${{ github.sha }}
 
-      # Build and push Docker image with Buildx (don't push on PR)
-      # https://github.com/docker/build-push-action
-      - name: Build and push Docker image
-        id: build-and-push
+      - name: Load candidate without publishing
         uses: docker/build-push-action@v5.0.0
         with:
           context: .
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
+          push: false
+          load: true
+          tags: |
+            audioshelf-candidate:${{ github.run_id }}-${{ github.run_attempt }}
+            ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Identify loaded image
+        id: candidate
+        shell: bash
+        run: |
+          id=$(docker image inspect --format '{{.Id}}' "audioshelf-candidate:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
+          echo "imageid=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Check isolated candidate and restart persistence
+        run: node scripts/check-candidate.mjs "${{ steps.candidate.outputs.imageid }}" "$GITHUB_SHA"
+
+      - name: Publish tested image
+        id: build-and-push
+        if: github.event_name != 'pull_request'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          IMAGE_ID: ${{ steps.candidate.outputs.imageid }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          digest=''
+          while IFS= read -r tag; do
+            test "$(docker image inspect --format '{{.Id}}' "$tag")" = "$IMAGE_ID"
+            docker push "$tag" | tee "$RUNNER_TEMP/push.log"
+            current=$(sed -nE 's/.*digest: (sha256:[0-9a-f]{64}).*/\1/p' "$RUNNER_TEMP/push.log" | tail -1)
+            test -n "$current"
+            test -z "$digest" || test "$digest" = "$current"
+            digest="$current"
+          done <<< "$TAGS"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Summarize published image
         if: github.event_name != 'pull_request'

@@ -143,9 +143,11 @@ export async function discardMissingAcquisitionInputs(
   }
 
   for (const item of ingestStore.pendingReviewItems()) {
-    const isRestartInterrupted = item.state === "failed" && (item.error?.startsWith("Interrupted by restart") ?? false);
+    // A failed move may have reached its destination before the process stopped.
+    // Preserve that decision even if the inbox no longer contains any audio.
+    if (item.state === "failed") continue;
     const isPendingReviewAction = item.action.action_type === "duplicate" || item.action.action_type === "error";
-    if (!isPendingReviewAction && !isRestartInterrupted) continue;
+    if (!isPendingReviewAction) continue;
     const sourcePath = path.resolve(item.action.source_path);
     try {
       await assertContained(sourcePath, resolvedInbox, { mustExist: false });

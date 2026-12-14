@@ -5,6 +5,24 @@ import { resolve } from "node:path";
 const src = (path: string) => readFileSync(resolve(__dirname, path), "utf8");
 
 describe("sole primary UI contract", () => {
+  it.each([
+    ["scout/trends", "/discover/charts"],
+    ["scout/search", "/discover/search"],
+    ["scout/recommendations", "/discover/for-you"],
+    ["curate/review", "/library/books"],
+    ["curate/books/:id", "/library/books"],
+    ["curate/encode", "/library/manage/audio"],
+    ["curate/encode/jobs", "/library/manage/audio/jobs"],
+    ["curate/collections", "/library/collections"],
+    ["curate/collections/:id", "/library/collections"],
+    ["curate/tags", "/library/manage/metadata"],
+    ["curate/health", "/library/manage/health"],
+    ["curate/realign", "/library/manage/files"],
+  ])("maps %s to its canonical page", (from, to) => {
+    const redirect = from.endsWith(":id") ? "DetailRedirect" : "PreserveRedirect";
+    expect(src("./PreviewApp.tsx")).toContain(`path="${from}" element={<${redirect} to="${to}" />}`);
+  });
+
   it("mounts one lazy application and retains compatibility redirects only", () => {
     const app = src("../App.tsx");
     expect(app).toContain('const PrimaryApp = React.lazy(() => import("./preview/PreviewApp.js"))');
@@ -106,7 +124,7 @@ describe("sole primary UI contract", () => {
     expect(curate).toContain('basePath="/library/books"');
     expect(curate).toContain('basePath="/library/collections"');
     expect(curate).toContain('jobHistoryPath="/library/manage/audio/jobs"');
-    expect(app).toContain('backPath="/curate/encode"');
+    expect(app).toContain('backPath="/library/manage/audio"');
     expect(app).toContain('backPath="/library/manage/audio"');
     const books = src("../features/curator/pages/Books.tsx");
     const api = src("../features/curator/api.ts");

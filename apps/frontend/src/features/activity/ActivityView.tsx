@@ -12,18 +12,13 @@ import {
   X,
   Activity,
   Layers,
-  Download,
-  Library,
-  type LucideIcon,
 } from 'lucide-react';
 import {
   useActivityFeed,
   useActivityEntity,
-  useAcquisitionPipeline,
   api,
   useInvalidate,
   useMutation,
-  type AcquisitionPipelineEntry,
   type ActivityItem,
 } from '../curator/api.js';
 import { useToast } from '../curator/toast.js';
@@ -31,15 +26,7 @@ import { LogPage as CuratorLogs } from '../curator/pages/LogPage.js';
 import { OrganizationHistory as LibrarianLogs } from '../librarian/components/OrganizationHistory.js';
 import { SystemConsole } from '../logs/SystemConsole.js';
 import './ActivityView.css';
-
-type PipelineStageProps = {
-  title: string;
-  description: string;
-  entries: AcquisitionPipelineEntry[];
-  icon: LucideIcon;
-  tone: 'download' | 'processing' | 'attention' | 'complete';
-  empty: string;
-};
+import { ImportResult } from './ImportResult.js';
 
 function formatEta(seconds?: number): string | null {
   if (!seconds || seconds <= 0 || seconds >= 86_400_000) return null;
@@ -48,47 +35,30 @@ function formatEta(seconds?: number): string | null {
   return `${Math.ceil(seconds / 3600)} hr remaining`;
 }
 
-function PipelineStage({ title, description, entries, icon: Icon, tone, empty }: PipelineStageProps) {
-  return (
-    <section className={`v2-book-stage v2-book-stage--${tone}`} aria-label={`${title}: ${entries.length}`}>
-      <div className="v2-book-stage-head">
-        <span className="v2-book-stage-icon"><Icon size={18} className={tone === 'processing' && entries.length > 0 ? 'spin' : ''} /></span>
-        <span><strong>{title}</strong><small>{description}</small></span>
-        <b>{entries.length}</b>
-      </div>
-      {entries.length === 0 ? (
-        <p className="v2-book-stage-empty">{empty}</p>
-      ) : (
-        <div className="v2-book-stage-list">
-          {entries.map((entry) => {
-            const eta = formatEta(entry.eta);
-            return (
-              <article className="v2-book-work" key={entry.id}>
-                <div className="v2-book-work-title">
-                  <strong>{entry.title}</strong>
-                  {entry.progress !== undefined ? <span>{entry.progress}%</span> : null}
-                </div>
-                {entry.progress !== undefined ? (
-                  <div className="v2-book-work-progress" aria-label={`${entry.progress}% downloaded`}>
-                    <i style={{ width: `${entry.progress}%` }} />
-                  </div>
-                ) : null}
-                <p>{entry.detail}{eta ? ` · ${eta}` : ''}</p>
-                <div className="v2-book-work-actions">
-                  {tone === 'attention' ? <Link to="/scout/intake">Review intake</Link> : null}
-                  <Link to={`/activity/${entry.id}`}>Inspect details</Link>
-                </div>
-              </article>
-            );
-          })}
-        </div>
-      )}
-    </section>
-  );
+function recoveryTarget(action: ActivityItem['actionRequired']) {
+  if (!action?.targetRoute) return;
+  const path = action.targetRoute.split('?')[0];
+  if (action.type === 'review_intake' && path === '/scout/intake') return action.targetRoute;
+  if (action.type === 'search_again' && path === '/discover/search') return action.targetRoute;
+  if (action.type === 'check_transfer' && /^\/activity\/[\w-]+$/.test(path)) return action.targetRoute;
+  if (action.type === 'retry_encode') return '/library/manage/audio';
+}
+
+function PackProgress({ item }: { item: ActivityItem }) {
+  const { pack, importCounts } = item;
+  if (!importCounts) return null;
+  const label = `${importCounts.imported} imported · ${importCounts.verified} listed in Audiobookshelf`;
+  if (!pack?.books.length) return <p>{label}</p>;
+  return <details>
+    <summary>Multi-book import · {label}</summary>
+    <ul>{pack.books.map(book => <li key={book.id}>{book.title}
+      {book.outcome ? <ImportResult outcome={book.outcome} /> : ' · Review in Intake'}
+    </li>)}</ul>
+  </details>;
 }
 
 export const ActivityView: React.FC = () => {
-  const [viewMode, setViewMode] = useState<'pipeline' | 'feed' | 'diagnostics'>('pipeline');
+  const [viewMode, setViewMode] = useState<'feed' | 'diagnostics'>('feed');
   const [diagnosticsTab, setDiagnosticsTab] = useState<'librarian' | 'curator' | 'system'>('librarian');
   const { id: routeEntityId } = useParams<{ id?: string }>();
   const navigate = useNavigate();
@@ -96,7 +66,6 @@ export const ActivityView: React.FC = () => {
   const invalidate = useInvalidate();
 
   const { data: feed, isLoading, error, refetch } = useActivityFeed();
-  const pipeline = useAcquisitionPipeline();
   const { data: entityData, isLoading: entityLoading } = useActivityEntity(routeEntityId);
 
   // Intake rows and acquisitions are dismissed through different endpoints: the
@@ -105,16 +74,6 @@ export const ActivityView: React.FC = () => {
   const isDismissable = (item: Dismissable) => item.entityType === 'ingest_item' || item.entityType === 'acquisition';
   const dismissOne = (item: Dismissable) =>
     item.entityType === 'acquisition' ? api.dismissAcquisition(item.rawId) : api.dismissAcquisitionItem(item.rawId);
-
-  const importIntake = useMutation({
-    mutationFn: (id: string) => api.importIntakeItem(id),
-    onSuccess: (result) => {
-      invalidate(['activity-feed']);
-      void refetch();
-      toast(result.warning ?? 'Imported into the library', result.warning ? 'error' : 'success');
-    },
-    onError: (e: Error) => toast(e.message, 'error'),
-  });
 
   const dismissAcquisition = useMutation({
     mutationFn: (item: Dismissable) => dismissOne(item),
@@ -154,14 +113,6 @@ export const ActivityView: React.FC = () => {
     ingest: 'ok',
     torrents: 'ok',
   };
-  const pipelineCounts = {
-    downloading: pipeline.data?.downloading.length ?? 0,
-    processing: pipeline.data?.processing.length ?? 0,
-    attention: pipeline.data?.requiresInput.length ?? 0,
-    shelved: pipeline.data?.shelved24h.length ?? 0,
-  };
-  const activeBooks = pipelineCounts.downloading + pipelineCounts.processing + pipelineCounts.attention;
-
   return (
     <div className="v2-page v2-legacy-surface">
       <div className="v2-page-heading">
@@ -183,21 +134,14 @@ export const ActivityView: React.FC = () => {
               <AlertCircle size={12} /> Encoder Disconnected
             </span>
           )}
-          <span className="v2-live">
-            <span className="v2-dot ok" /> Live system
-          </span>
+          {error || Object.values(providers).includes('error')
+            ? <span role="status">Some activity is unavailable</span>
+            : <span className="v2-live"><span className="v2-dot ok" /> Live system</span>}
+          <Link to="/discover/search">Find another book</Link>
         </div>
       </div>
 
       <nav className="v2-section-tabs" aria-label="Activity views">
-        <button
-          type="button"
-          onClick={() => setViewMode('pipeline')}
-          className={viewMode === 'pipeline' ? 'active' : ''}
-        >
-          <Download size={16} />
-          <span>Book Pipeline ({activeBooks})</span>
-        </button>
         <button
           type="button"
           onClick={() => setViewMode('feed')}
@@ -216,37 +160,7 @@ export const ActivityView: React.FC = () => {
         </button>
       </nav>
 
-      {viewMode === 'pipeline' ? (
-        <div className="v2-book-pipeline" style={{ marginTop: '20px' }}>
-          <div className="v2-book-pipeline-summary">
-            <div>
-              <strong>{pipeline.isLoading ? 'Checking…' : activeBooks === 0 ? 'Everything is caught up' : `${activeBooks} book${activeBooks === 1 ? '' : 's'} active`}</strong>
-              <span>{pipelineCounts.shelved} shelved in the last 24 hours</span>
-            </div>
-            <Link to="/discover/search" className="v2-action-link">Find another book</Link>
-          </div>
-          {pipeline.isError ? (
-            <div className="v2-activity-empty v2-book-pipeline-error">
-              <AlertCircle size={24} />
-              <p>Book pipeline state is unavailable. Check the system connection or try again.</p>
-              <button type="button" className="v2-action-link v2-action-link--secondary" onClick={() => void pipeline.refetch()}>Try again</button>
-            </div>
-          ) : pipeline.isLoading ? (
-            <div className="v2-activity-empty">
-              <LoaderCircle size={24} className="spin" />
-              <p>Checking downloads and intake processing…</p>
-            </div>
-          ) : (
-            <div className="v2-book-pipeline-grid">
-              <PipelineStage title="Downloading" description="qBittorrent transfers" entries={pipeline.data?.downloading ?? []} icon={Download} tone="download" empty="No downloads in progress" />
-              <PipelineStage title="Processing" description="Moving, scanning, and enriching" entries={pipeline.data?.processing ?? []} icon={LoaderCircle} tone="processing" empty="No books being processed" />
-              <PipelineStage title="Needs attention" description="Paused for a decision" entries={pipeline.data?.requiresInput ?? []} icon={AlertCircle} tone="attention" empty="Nothing needs your input" />
-              <PipelineStage title="Shelved today" description="Completed in the last 24 hours" entries={pipeline.data?.shelved24h ?? []} icon={Library} tone="complete" empty="No books shelved yet today" />
-            </div>
-          )}
-          <p className="v2-book-pipeline-note">This view refreshes automatically. Broader scans, conversions, and maintenance jobs remain available under All Operations.</p>
-        </div>
-      ) : viewMode === 'feed' ? (
+      {viewMode === 'feed' ? (
         <div className="v2-activity-container" style={{ marginTop: '20px' }}>
           <div className="v2-activity-header">
             <div className="v2-activity-counts">
@@ -309,32 +223,14 @@ export const ActivityView: React.FC = () => {
                         <div className="v2-card-body">
                           <h4>{item.title}</h4>
                           <p>{item.subtitle}</p>
+                          <PackProgress item={item} />
                           {item.error && <p className="v2-card-error">{item.error}</p>}
                         </div>
                         <div className="v2-card-actions">
-                          {item.actionRequired?.type === 'review_intake' && (
-                            <Link to={item.actionRequired.targetRoute?.startsWith("/scout/intake?collection=") ? item.actionRequired.targetRoute : "/scout/intake"} className="v2-action-link">
-                              Review in Intake <ExternalLink size={12} />
+                          {recoveryTarget(item.actionRequired) && (
+                            <Link to={recoveryTarget(item.actionRequired)!} state={{ fromActivity: true }} className="v2-action-link">
+                              {item.actionRequired?.label} <ExternalLink size={12} />
                             </Link>
-                          )}
-                          {item.actionRequired?.type === 'retry_encode' && (
-                            <Link to="/curate/encode" className="v2-action-link">
-                              Review in Encoder <ExternalLink size={12} />
-                            </Link>
-                          )}
-                          {item.entityType === 'ingest_item' && item.canImport && (
-                            <button
-                              type="button"
-                              className="v2-action-link"
-                              disabled={importIntake.isPending}
-                              onClick={() => {
-                                if (window.confirm(`Import "${item.title}" into the library even though a similar copy may already exist?`)) {
-                                  importIntake.mutate(item.rawId);
-                                }
-                              }}
-                            >
-                              Import anyway
-                            </button>
                           )}
                           {isDismissable(item) && (
                             <button
@@ -379,7 +275,8 @@ export const ActivityView: React.FC = () => {
                         </div>
                         <div className="v2-card-body">
                           <h4>{item.title}</h4>
-                          <p>{item.subtitle}</p>
+                          <p>{item.progress?.speed ? ['Downloading', item.source, item.progress.speed, formatEta(item.progress.eta)].filter(Boolean).join(' · ') : item.subtitle}</p>
+                          <PackProgress item={item} />
                           {item.progress?.percent !== undefined && (
                             <div className="v2-activity-progress-bar">
                               <div
@@ -434,7 +331,7 @@ export const ActivityView: React.FC = () => {
                         </div>
                         <div className="v2-card-body">
                           <h4>{item.title}</h4>
-                          <p>{item.subtitle}</p>
+                          {item.importCounts ? <PackProgress item={item} /> : item.importOutcome ? <ImportResult outcome={item.importOutcome} /> : <p>{item.subtitle}</p>}
                         </div>
                       </div>
                     ))}
@@ -536,6 +433,9 @@ export const ActivityView: React.FC = () => {
                   <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', margin: 0 }}>
                     {entityData.entity?.subtitle}
                   </p>
+                  {entityData.entity?.importOutcome && <ImportResult outcome={entityData.entity.importOutcome} />}
+                  {entityData.entity?.actionRequired?.type !== 'check_transfer' && recoveryTarget(entityData.entity?.actionRequired) &&
+                    <Link to={recoveryTarget(entityData.entity?.actionRequired)!}>{entityData.entity?.actionRequired?.label}</Link>}
                   {entityData.entity?.error && (
                     <div style={{ marginTop: '0.75rem', padding: '0.75rem', background: 'rgba(239, 68, 68, 0.1)', border: '1px solid rgba(239, 68, 68, 0.3)', borderRadius: 4 }}>
                       <strong style={{ color: '#ef4444', fontSize: '0.85rem' }}>Error details:</strong>

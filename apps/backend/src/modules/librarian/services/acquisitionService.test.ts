@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { CuratorDb } from "../../curator/core/db.js";
 import { AcquisitionService } from "./acquisitionService.js";
+import { COLLECTION_REVIEW_REASON } from "./audioLayout.js";
 import type { AudiobookBayService } from "./audiobookbay.js";
 import type { QBittorrentService, QbitTorrent } from "./qbittorrent.js";
 import type { IngestJobItem } from "../ingestStore.js";
@@ -111,6 +112,12 @@ describe("AcquisitionService", () => {
 
     const fetched = db.getAcquisition(result.acquisition.id);
     expect(fetched?.status).toBe("needs_confirmation");
+    await service.retryAcquisition(result.acquisition.id);
+    const second = await service.startAcquisition({
+      bookUrl: result.acquisition.bookUrl, candidateId: "cand_456", editionTitle: "Words of Radiance",
+    });
+    expect(second.duplicate).toBe(true);
+    expect(mockQbt.addMagnetLink).toHaveBeenCalledTimes(1);
   });
 
   it("handles AudiobookBay resolution failure safely by transitioning to failed", async () => {
@@ -227,7 +234,7 @@ describe("AcquisitionService", () => {
     expect(updated?.status).toBe("shelved");
     expect(updated?.absItemId).toBe("abs_book_777");
     expect(updated?.ingestItemId).toBe("item_ingest_123");
-    expect(updated?.detail).toContain("Shelved successfully");
+    expect(updated?.detail).toBe("Imported · listing unknown");
   });
 
   it("retries a failed acquisition cleanly", async () => {
@@ -306,6 +313,41 @@ describe("AcquisitionService", () => {
       expect(acq?.status).toBe("needs_review");
       expect(acq?.detail).toContain("Duplicate");
       expect(acq?.ingestItemId).toBe("item_1");
+    });
+
+    it("repairs a missed pack Undo notification after restart without reopening a different request", () => {
+      importing();
+      const parent = ingestItem("discovered", "error");
+      parent.action.reason = COLLECTION_REVIEW_REASON;
+      service.onCollectionProgress(parent, {
+        imported: 2, held: 0, failed: 0, remaining: 0, unassigned: 0, incomplete: false,
+      });
+      expect(db.getAcquisition("acq_stuck")?.status).toBe("shelved");
+      expect(service.sweepStuck([{ ...parent, id: "unrelated" }])).toBe(0);
+      expect(service.sweepStuck([parent])).toBe(1);
+      expect(db.getAcquisition("acq_stuck")).toMatchObject({ status: "needs_review", ingestItemId: parent.id });
+      expect(service.sweepStuck([parent])).toBe(0);
+    });
+
+    it("links recovery and Undo by exact item, even when another book reuses the inbox path", () => {
+      importing();
+      service.onIngestItemUpdated(ingestItem("failed", "move"));
+      service.onIngestItemUpdated(ingestItem("complete", "move", { id: "different" }));
+      expect(db.getAcquisition("acq_stuck")?.status).toBe("failed");
+      service.onIngestItemUpdated(ingestItem("staging", "move"));
+      service.onIngestItemUpdated(ingestItem("complete", "move", { absItemId: "matched" }));
+      service.onIngestItemUpdated(ingestItem("discarded", "move", { id: "different" }));
+      expect(db.getAcquisition("acq_stuck")).toMatchObject({ status: "shelved", absItemId: "matched" });
+      service.onIngestItemUpdated(ingestItem("discarded", "move"));
+      expect(db.getAcquisition("acq_stuck")).toMatchObject({ status: "dismissed", absItemId: null });
+    });
+
+    it("blocks another submission from Search when an import failed after transfer", async () => {
+      importing();
+      service.onIngestItemUpdated(ingestItem("failed", "move"));
+      const { bookUrl } = db.getAcquisition("acq_stuck")!;
+      expect((await service.startAcquisition({ bookUrl })).duplicate).toBe(true);
+      expect(mockQbt.addMagnetLink).not.toHaveBeenCalled();
     });
 
     it("keeps a clean move as processing instead of flagging it", () => {

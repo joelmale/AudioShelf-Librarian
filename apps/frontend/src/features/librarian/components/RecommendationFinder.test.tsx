@@ -196,7 +196,7 @@ describe('RecommendationFinder (acquire-only)', () => {
     const searchLink = container.querySelector<HTMLAnchorElement>('a.v2-recommendation-search-link');
     expect(searchLink).not.toBeNull();
     expect(searchLink?.getAttribute('href')).toBe(
-      '/discover/search?q=Prior%20Saved%20Recommendation%20Prior%20Author&returnTo=%2Fdiscover%2Ffor-you',
+      '/discover/search?q=Prior%20Saved%20Recommendation%20Prior%20Author&returnTo=%2Fdiscover%2Ffor-you&candidateId=Prior+Saved+Recommendation%7CPrior+Author&title=Prior+Saved+Recommendation&author=Prior+Author',
     );
   });
 });

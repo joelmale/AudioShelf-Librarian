@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ImportResult } from '../../features/activity/ImportResult.js';
 import {
   BookmarkCheck,
   Clock,
@@ -11,7 +12,6 @@ import {
   AlertCircle,
   Download,
   LoaderCircle,
-  RotateCw,
 } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
@@ -19,7 +19,6 @@ import {
   useSetCandidateIntent,
   useUndoCandidateIntent,
   useCandidateAcquisition,
-  useRetryAcquisition,
   type CandidateIntentType,
   type SavedCandidateItem,
 } from '../../features/curator/api.js';
@@ -45,7 +44,6 @@ export function SavedCandidateCard({
 
   const { data: acqRes } = useCandidateAcquisition(candidate.id);
   const acquisition = acqRes?.data;
-  const retryMutation = useRetryAcquisition();
 
   const percent =
     acquisition?.progress !== undefined && acquisition.progress !== null
@@ -54,7 +52,7 @@ export function SavedCandidateCard({
 
   const isAcquiring =
     acquisition &&
-    ['requested', 'downloading', 'seeding', 'importing', 'processing'].includes(acquisition.status);
+    ['requested', 'downloading', 'seeding', 'importing', 'processing', 'needs_confirmation', 'needs_review', 'failed'].includes(acquisition.status);
 
   const isShelved = acquisition?.status === 'shelved';
 
@@ -83,7 +81,7 @@ export function SavedCandidateCard({
               <span className="saved-ownership-badge saved-ownership-badge--finished">
                 <CheckCircle2 size={12} /> Finished
               </span>
-            ) : ownership === 'owned' || isShelved ? (
+            ) : ownership === 'owned' || acquisition?.importOutcome?.listing === 'verified' ? (
               <span className="saved-ownership-badge saved-ownership-badge--owned">
                 <Library size={12} /> In Library
               </span>
@@ -153,22 +151,14 @@ export function SavedCandidateCard({
               <span className="saved-acquisition-error-text">
                 {acquisition.detail || 'Download or match failed'}
               </span>
-              <button
-                type="button"
-                className="saved-acquisition-retry-btn"
-                disabled={retryMutation.isPending}
-                onClick={() => retryMutation.mutate(acquisition.id)}
-              >
-                <RotateCw size={11} className={retryMutation.isPending ? 'spin' : ''} />
-                <span>Retry</span>
-              </button>
+              <Link to={`/activity/${encodeURIComponent(acquisition.id)}`}>Review failure</Link>
             </div>
           )}
 
           {acquisition && acquisition.status === 'needs_confirmation' && (
             <div className="saved-acquisition-action-row">
-              <Link to="/scout/intake" className="saved-acquisition-intake-link">
-                Review intake decision →
+              <Link to={`/activity/${encodeURIComponent(acquisition.id)}`} className="saved-acquisition-intake-link">
+                Check transfer →
               </Link>
             </div>
           )}
@@ -222,14 +212,11 @@ export function SavedCandidateCard({
         </div>
 
         {isShelved ? (
-          <Link
-            to="/desk"
-            className="saved-search-btn saved-search-btn--shelved"
-            title="Shelved on AudioShelf library"
-          >
-            <Library size={13} />
-            <span>Shelved</span>
-          </Link>
+          acquisition.importCounts ? (
+            <span>{acquisition.importCounts.imported} imported · {acquisition.importCounts.verified} listed</span>
+          ) : acquisition.importOutcome ? (
+            <ImportResult key={acquisition.id} outcome={acquisition.importOutcome} />
+          ) : <Link to="/activity">Imported · listing unknown</Link>
         ) : isAcquiring ? (
           <Link
             to="/activity"
@@ -237,7 +224,7 @@ export function SavedCandidateCard({
             title="View active transfer in Activity"
           >
             <LoaderCircle size={13} className="spin" />
-            <span>Tracking</span>
+            <span>{['needs_confirmation', 'needs_review', 'failed'].includes(acquisition.status) ? 'Review in Activity' : 'Tracking'}</span>
           </Link>
         ) : (
           <button
@@ -299,7 +286,8 @@ export function SavedCandidatesView() {
 
   const handleAcquire = (item: SavedCandidateItem) => {
     const query = `${item.candidate.title} ${item.candidate.author}`.trim();
-    navigate(`/discover/search?q=${encodeURIComponent(query)}&candidateId=${encodeURIComponent(item.candidate.id)}`);
+    navigate(`/discover/search?q=${encodeURIComponent(query)}&candidateId=${encodeURIComponent(item.candidate.id)}&` +
+      new URLSearchParams({ title: item.candidate.title, author: item.candidate.author || "", returnTo: "/discover/saved" }));
   };
 
   const items = data?.items ?? [];

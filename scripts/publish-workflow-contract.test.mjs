@@ -74,5 +74,12 @@ for (const [gate, command] of gates) {
   assert.throws(() => verifyDockerPublishWorkflow(addGateMetadata(publishWorkflow, gate, "if: false"), ciWorkflow), new RegExp(gate));
   assert.throws(() => verifyDockerPublishWorkflow(addGateMetadata(publishWorkflow, gate, "continue-on-error: true"), ciWorkflow), new RegExp(gate));
 }
-assert.throws(() => verifyDockerPublishWorkflow(publishWorkflow.replace("push: ${{ github.event_name != 'pull_request' }}", "push: false"), ciWorkflow), /pull-request/);
+assert.throws(() => verifyDockerPublishWorkflow(publishWorkflow.replace("push: false", "push: true"), ciWorkflow), /pull-request/);
+assert.throws(() => verifyDockerPublishWorkflow(publishWorkflow.replaceAll("if: github.event_name != 'pull_request'", "if: true"), ciWorkflow), /pull-request/);
+for (const gate of ["Browser acceptance", "Check isolated candidate and restart persistence"]) {
+  for (const metadata of ["if: false", "continue-on-error: true"]) {
+    assert.throws(() => verifyDockerPublishWorkflow(addGateMetadata(publishWorkflow, gate, metadata), ciWorkflow), /Browser acceptance|Candidate image/);
+  }
+}
+assert.throws(() => verifyDockerPublishWorkflow(publishWorkflow.replace("node scripts/check-candidate.mjs", "echo"), ciWorkflow), /Candidate image/);
 assert.throws(() => verifyDockerPublishWorkflow(publishWorkflow, ciWorkflow.replace(", codex/ui-simplification", "")), /codex\/ui-simplification/);

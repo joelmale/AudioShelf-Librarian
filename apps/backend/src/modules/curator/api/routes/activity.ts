@@ -7,6 +7,8 @@ import {
 } from '../../core/activityAggregator.js';
 import { IngestStore } from '../../../librarian/ingestStore.js';
 import { QBittorrentService } from '../../../librarian/services/qbittorrent.js';
+import { SettingsStore } from '../../../../config/settings.js';
+import { listingConnection, projectImportOutcome } from '../../../librarian/services/importListings.js';
 
 export function createActivityRouter(
   services: ApiServices,
@@ -22,11 +24,16 @@ export function createActivityRouter(
   let aggregator: ActivityAggregator | undefined;
   const getAggregator = (): ActivityAggregator => {
     if (!aggregator) {
+      const ingestStore = extraDeps.ingestStore ?? new IngestStore(undefined, { recoverInterrupted: false });
       const aggregatorDeps: ActivityAggregatorDependencies = {
         operations: extraDeps.operations ?? services.operations,
         db: extraDeps.db ?? services.db,
-        ingestStore: extraDeps.ingestStore ?? new IngestStore(undefined, { recoverInterrupted: false }),
+        ingestStore,
         qbtService: extraDeps.qbtService ?? new QBittorrentService(),
+        projectListing: extraDeps.projectListing ?? (item => projectImportOutcome(item, listingConnection(
+          { ...SettingsStore.getInstance().getSettings(), defaultLibraryId: process.env.ABS_LIBRARY_ID },
+          ingestStore.getLibraryId?.(item.jobId),
+        ))),
       };
       aggregator = new ActivityAggregator(aggregatorDeps);
     }

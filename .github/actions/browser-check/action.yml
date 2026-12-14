@@ -1,0 +1,30 @@
+name: Offline browser acceptance
+description: Exercise the production frontend with isolated fixtures
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PLAYWRIGHT_PACKAGE_DIR: ${{ runner.temp }}/audioshelf-ui-playwright
+        PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}/audioshelf-ui-playwright/browsers
+      run: |
+        npm install --prefix "$PLAYWRIGHT_PACKAGE_DIR" --no-audit --no-fund playwright@1.65.2
+        "$PLAYWRIGHT_PACKAGE_DIR/node_modules/.bin/playwright" install --with-deps chromium
+        for probe in visible-label undeclared-request; do
+          dir="temp/ui-p6-browser/negative-$probe"
+          if npm run ui:browser -- --phase p6 --probe-failure "$probe" --output-dir "$dir"; then
+            echo "Negative test unexpectedly passed: $probe"
+            exit 1
+          fi
+          case "$probe" in
+            visible-label) grep -F 'Visible Charts label no longer matches' "$dir/report.json" ;;
+            undeclared-request) grep -F 'BLOCKED API GET /api/__undeclared_preview_probe' "$dir/report.json" ;;
+          esac
+        done
+        npm run ui:browser -- --phase p6
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: browser-${{ github.job }}-${{ github.run_attempt }}
+        path: temp/ui-p6-browser/
+        if-no-files-found: error

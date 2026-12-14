@@ -10,6 +10,7 @@ import type { EncodeHistoryItem, EncodeQueueItem } from '../../core/encoder/enco
 import type { Acquisition } from '../../core/types.js';
 import type { IngestJob, IngestStore } from '../../../librarian/ingestStore.js';
 import type { OrganizationAction } from '@audioshelf/shared';
+import { COLLECTION_REVIEW_REASON } from '../../../librarian/services/audioLayout.js';
 
 const servers: import('node:http').Server[] = [];
 
@@ -298,6 +299,45 @@ describe('Activity API & Aggregator', () => {
     expect(body.providers.encodes).toBe('ok');
     expect(body.providers.ingest).toBe('ok');
     expect(body.providers.torrents).toBe('ok');
+  });
+
+  it('recovers by stage and preserves the precise candidate and ingest identities', async () => {
+    const source = { ...downloadingAcquisition(), torrentHash: null, candidateId: 'key #1' };
+    vi.mocked(mockDb.listAcquisitions).mockReturnValue([
+      { ...source, id: 'missing', status: 'failed' },
+      { ...source, id: 'uncertain', status: 'needs_confirmation' },
+      { ...source, id: 'linked', status: 'failed', ingestItemId: 'ingest_fail_1' },
+    ]);
+    const feed = await (await fetch(`${baseUrl}/activity/feed`)).json();
+    expect(feed.needsAttention).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: 'missing', actionRequired: expect.objectContaining({
+        type: 'search_again', targetRoute: '/discover/search?q=Project+Hail+Mary&returnTo=%2Factivity&candidateId=key+%231',
+      }) }),
+      expect.objectContaining({ id: 'uncertain', actionRequired: expect.objectContaining({ type: 'check_transfer' }) }),
+      expect.objectContaining({ rawId: 'ingest_fail_1', actionRequired: expect.objectContaining({
+        targetRoute: '/scout/intake?item=ingest_fail_1',
+      }) }),
+    ]));
+    expect(feed.needsAttention).not.toContainEqual(expect.objectContaining({ id: 'linked' }));
+  });
+
+  it('shows one pack with child results and keeps the precise parent as the review target', async () => {
+    const [job] = mockIngestStore.list();
+    const parent = job.items[1];
+    parent.action.action_type = 'error';
+    parent.action.reason = COLLECTION_REVIEW_REASON;
+    Object.assign(mockIngestStore, {
+      readParentCollection: () => JSON.stringify({ groups: [{ itemId: job.items[3].id }, { itemId: job.items[0].id }] }),
+      getItem: (id: string) => job.items.find(item => item.id === id),
+    });
+    const feed = await (await fetch(`${baseUrl}/activity/feed`)).json();
+    expect(feed.needsAttention).toContainEqual(expect.objectContaining({
+      rawId: parent.id, importCounts: { imported: 1, verified: 0 },
+      actionRequired: expect.objectContaining({ targetRoute: '/scout/intake?collection=' + parent.id }),
+      pack: expect.objectContaining({ books: expect.arrayContaining([expect.objectContaining({ id: job.items[3].id })]) }),
+    }));
+    expect(feed.completed).not.toContainEqual(expect.objectContaining({ rawId: job.items[3].id }));
+    expect(feed.needsAttention).not.toContainEqual(expect.objectContaining({ rawId: job.items[0].id }));
   });
 
   it('shows one acquisition with live progress for a linked transfer', async () => {
