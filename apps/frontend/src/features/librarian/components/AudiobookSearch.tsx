@@ -7,6 +7,7 @@ import { sanitizeReturnTo } from "../utils/safeNavigation.js";
 import { AntiBotChallengeModal } from "./AntiBotChallengeModal.js";
 
 interface SearchResult {
+  pendingId?: string;
   id: string;
   title: string;
   coverUrl: string;
@@ -24,6 +25,8 @@ export const AudiobookSearch: React.FC = () => {
   const searchParams = new URLSearchParams(location.search);
   const initialQuery = searchParams.get("q") || "";
   const candidateId = searchParams.get("candidateId") || undefined;
+  const candidateTitle = searchParams.get("title") || "";
+  const candidateAuthor = searchParams.get("author") || "";
   const rawReturnTo = searchParams.get("returnTo") || (location.state as { returnTo?: string } | null)?.returnTo;
   const safeReturnTo = sanitizeReturnTo(rawReturnTo, "");
 
@@ -31,6 +34,8 @@ export const AudiobookSearch: React.FC = () => {
   const [submittedQuery, setSubmittedQuery] = useState(initialQuery);
   const [category, setCategory] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
+  const [ownedBook, setOwnedBook] = useState<string>();
+  const [compareEditions, setCompareEditions] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [status, setStatus] = useState<SearchStatus>("idle");
@@ -66,12 +71,15 @@ export const AudiobookSearch: React.FC = () => {
     setSubmittedQuery(trimmed);
 
     try {
+      const identity = candidateId && trimmed === initialQuery.trim()
+        ? "&" + new URLSearchParams({ candidateId, title: candidateTitle, author: candidateAuthor }) : "";
       const res = await fetch(
-        `/api/librarian/search?q=${encodeURIComponent(trimmed)}&cat=${category}&page=${page}`,
+        `/api/librarian/search?q=${encodeURIComponent(trimmed)}&cat=${category}&page=${page}${identity}`,
         { signal: controller.signal },
       );
       const data = (await res.json()) as {
         results?: SearchResult[];
+        ownedBookId?: string;
         totalPages?: number;
         currentPage?: number;
         requiresChallenge?: boolean;
@@ -93,6 +101,8 @@ export const AudiobookSearch: React.FC = () => {
       }
 
       const returnedResults = data.results || [];
+      setOwnedBook(data.ownedBookId);
+      setCompareEditions(false);
       setResults(returnedResults);
       setTotalPages(data.totalPages || 1);
       setCurrentPage(data.currentPage || 1);
@@ -110,7 +120,7 @@ export const AudiobookSearch: React.FC = () => {
         setStatus("error");
       }
     }
-  }, [category]);
+  }, [category, candidateId, candidateTitle, candidateAuthor, initialQuery]);
 
   // Support trigger-audiobook-search custom events for backwards compatibility
   useEffect(() => {
@@ -152,12 +162,19 @@ export const AudiobookSearch: React.FC = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           bookUrl,
-          candidateId: candidateId || undefined,
+          candidateId: submittedQuery === initialQuery.trim() ? candidateId : undefined,
           editionTitle: editionTitle || undefined,
         }),
       });
-      const data = (await res.json()) as { error?: string };
+      const data = (await res.json()) as { error?: string; duplicate?: boolean; acquisition?: { id: string; status: string } };
       if (!res.ok) throw new Error(data.error || "Failed to trigger download");
+      const acquisition = data.acquisition;
+      if (acquisition && (data.duplicate || acquisition.status !== "downloading")) {
+        setResults(rows => rows.map(row => row.url === bookUrl ? { ...row, pendingId: acquisition.id } : row));
+        toast(data.duplicate ? "Already requested. Check Activity." : "Check Activity for the request status.", "info");
+        setDownloadingUrl(null);
+        return;
+      }
 
       setSentUrls((prev) => {
         const newSet = new Set(prev);
@@ -189,7 +206,9 @@ export const AudiobookSearch: React.FC = () => {
               padding: "6px 12px",
             }}
           >
-            <ArrowLeft size={14} /> {safeReturnTo.startsWith("/discover#spotlight-") ? "Back to spotlight" : "Back to chart"}
+            <ArrowLeft size={14} /> {safeReturnTo.startsWith("/activity") ? "Back to Activity"
+              : safeReturnTo.startsWith("/discover/saved") ? "Back to Saved"
+              : safeReturnTo.startsWith("/discover/for-you") ? "Back to For You" : safeReturnTo.startsWith("/discover#spotlight-") ? "Back to spotlight" : "Back to chart"}
           </Link>
         </div>
       )}
@@ -283,7 +302,13 @@ export const AudiobookSearch: React.FC = () => {
           gap: "20px",
         }}
       >
-        {results.map((r) => (
+        {ownedBook && <p>
+          <Link to={`/library/books/${encodeURIComponent(ownedBook)}`}>This title is in your library</Link>{" "}
+          {!compareEditions && <button type="button" className="glass-button" onClick={() => setCompareEditions(true)}>
+            Show other editions
+          </button>}
+        </p>}
+        {(!ownedBook || compareEditions) && results.map((r) => (
           <div
             key={r.url}
             style={{
@@ -374,10 +399,11 @@ export const AudiobookSearch: React.FC = () => {
               </div>
             </div>
 
-            <button
+            {r.pendingId ? <Link to={`/activity/${encodeURIComponent(r.pendingId)}`}>View request</Link>
+            : <button
               className="glass-button"
               style={{ padding: "8px", fontSize: "0.85rem" }}
-              disabled={downloadingUrl === r.url || sentUrls.has(r.url)}
+              disabled={!!downloadingUrl || sentUrls.has(r.url)}
               onClick={() => void handleDownload(r.url, r.title)}
             >
               {downloadingUrl === r.url
@@ -385,7 +411,7 @@ export const AudiobookSearch: React.FC = () => {
                 : sentUrls.has(r.url)
                   ? "Download sent"
                   : "Download via qBittorrent"}
-            </button>
+            </button>}
           </div>
         ))}
 

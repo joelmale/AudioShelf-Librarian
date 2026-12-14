@@ -69,10 +69,15 @@ function workflowModel(publishWorkflow, ciWorkflow) {
   requireContract(rawTagPredicate(publishWorkflow, "latest") === "is_default_branch", "latest must remain limited to main.");
   requireContract(rawTagPredicate(publishWorkflow, "beta") === `github.ref == 'refs/heads/${ENGINE_BRANCH}'`, "beta must remain limited to the engine branch.");
   requireContract(uiPreviewPredicate === `github.event_name == 'push' && github.ref == 'refs/heads/${UI_BRANCH}'`, "ui-preview must be limited to pushes of the UI branch.");
-  requireContract(publishWorkflow.includes("push: ${{ github.event_name != 'pull_request' }}"), "pull-request builds must never push an image.");
-  requireContract(publishWorkflow.includes("org.opencontainers.image.revision=${{ github.event.pull_request.head.sha || github.sha }}"), "OCI revision must identify the source SHA.");
+  const build = stepBlock(publishWorkflow, "Load candidate without publishing");
+  const check = stepBlock(publishWorkflow, "Check isolated candidate and restart persistence");
+  const publish = stepBlock(publishWorkflow, "Publish tested image");
+  requireContract(build?.content.includes("push: false") && build.content.includes("load: true")
+    && publish?.content.includes("if: github.event_name != 'pull_request'") && publish.content.includes('docker push "$tag"'),
+    "pull-request builds must never push an image.");
+  requireContract(publishWorkflow.includes("org.opencontainers.image.revision=${{ github.sha }}"), "OCI revision must identify the checked-out SHA.");
   requireContract(publishWorkflow.includes("$GITHUB_STEP_SUMMARY"), "published images must write their digest to the job summary.");
-  const buildStep = publishWorkflow.indexOf("- name: Build and push Docker image");
+  const buildStep = build.start;
   for (const [name, command] of RELEASE_GATES) {
     const step = stepBlock(publishWorkflow, name);
     requireContract(step !== null && step.start < buildStep && normalizedRunBody(step.content) === command, `${name} must run its approved command before the Docker build.`);
@@ -80,6 +85,16 @@ function workflowModel(publishWorkflow, ciWorkflow) {
     requireContract(!/^\s+if:/m.test(step?.content ?? ""), `${name} must not be conditionally skipped.`);
   }
 
+  const mandatory = step => step && !/^\s+(?:continue-on-error|if):/m.test(step.content);
+  for (const workflow of [ciWorkflow, publishWorkflow]) {
+    const browser = stepBlock(workflow, "Browser acceptance");
+    requireContract(mandatory(browser) && browser.content.includes("uses: ./.github/actions/browser-check")
+      && (workflow !== publishWorkflow || browser.start < buildStep), "Browser acceptance must run before publication.");
+  }
+  requireContract(mandatory(build) && mandatory(check) && buildStep < check.start && check.start < publish.start
+    && normalizedRunBody(check.content) === 'node scripts/check-candidate.mjs "${{ steps.candidate.outputs.imageid }}" "$GITHUB_SHA"'
+    && publish.content.includes('IMAGE_ID: ${{ steps.candidate.outputs.imageid }}')
+    && publish.content.includes('docker image inspect'), "Candidate image must be tested before publishing.");
   return { pushBranches, ciPushBranches };
 }
 

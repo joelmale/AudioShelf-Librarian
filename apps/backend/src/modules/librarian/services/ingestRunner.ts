@@ -3,6 +3,7 @@ import path from "node:path";
 import type { OrganizationAction } from "@audioshelf/shared";
 import { errorMessage } from "@audioshelf/shared";
 import type { IngestStore } from "../ingestStore.js";
+import { ABS_LISTING_WARNING_PREFIX } from "./importListings.js";
 
 /**
  * The one place an ingest item goes from "approved" to "in the library".
@@ -77,6 +78,7 @@ export interface InboxProcessDeps {
 
 export class IngestRunner {
   private readonly inFlight = new Set<Promise<unknown>>();
+  private readonly claimed = new Set<string>();
 
   constructor(private readonly deps: IngestRunnerDeps) {}
 
@@ -91,7 +93,24 @@ export class IngestRunner {
    * failures without touching disk or their ingest item.
    */
   importActions(entries: ImportEntry[], options: ImportOptions = {}): Promise<{ results: ImportResult[]; batchId: string | null }> {
-    const run = this.runBatch(entries, options);
+    // Claim the entire batch synchronously, including later rows that still
+    // look retryable while the first file is being moved.
+    const claims = new Set<string>();
+    for (const { action, itemId } of entries) {
+      if (!MOVABLE_ACTIONS.has(action.action_type)) continue;
+      for (const key of [path.resolve(action.source_path), path.resolve(action.target_path), ...(itemId ? ['item:' + itemId] : [])]) {
+        if (claims.has(key) || this.claimed.has(key)) {
+          return Promise.resolve({ batchId: null, results: entries.map(entry => ({
+            action: entry.action, moved: false, error: "Conflicting or in-progress import. Refresh the review.",
+          })) });
+        }
+        claims.add(key);
+      }
+    }
+    for (const key of claims) this.claimed.add(key);
+    const run = this.runBatch(entries, options).finally(() => {
+      for (const key of claims) this.claimed.delete(key);
+    });
     this.inFlight.add(run);
     void run.finally(() => this.inFlight.delete(run)).catch(() => undefined);
     return run;
@@ -132,7 +151,9 @@ export class IngestRunner {
       process.onImported?.(action, itemName);
     } catch (error) {
       const message = errorMessage(error);
-      if (!itemId) {
+      if (itemId && ingestStore.getItem(itemId)?.state === "discovered") {
+        ingestStore.transitionItem(itemId, "failed", message);
+      } else if (!itemId) {
         itemId = ingestStore.addItem(jobId, placeholderAction(inboxPath, message));
         ingestStore.transitionItem(itemId, "failed", message);
       }
@@ -204,7 +225,7 @@ export class IngestRunner {
           // The book IS in the library. Audiobookshelf will list it on its own
           // next scan, so this is a note on a completed item, not a failure
           // that invites a retry of a move that already happened.
-          result.absWarning = `Moved into the library, but Audiobookshelf has not listed it yet: ${errorMessage(error)}`;
+          result.absWarning = `${ABS_LISTING_WARNING_PREFIX} ${errorMessage(error)}`;
           ingestStore.transitionItem(itemId, "complete", result.absWarning);
         }
       }

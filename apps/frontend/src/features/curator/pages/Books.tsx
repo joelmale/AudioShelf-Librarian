@@ -51,7 +51,8 @@ export function Books({ basePath = '/curator/books' }: { basePath?: string }) {
 
   useEffect(() => {
     browseContext.setBookListSnapshot({ search, category, tag, untagged, page });
-    const nextParams = new URLSearchParams();
+    const nextParams = new URLSearchParams(location.search);
+    for (const key of ['search', 'category', 'tag', 'untagged', 'page']) nextParams.delete(key);
     if (search) nextParams.set('search', search);
     if (category) nextParams.set('category', category);
     if (tag) nextParams.set('tag', tag);
@@ -61,9 +62,9 @@ export function Books({ basePath = '/curator/books' }: { basePath?: string }) {
     const searchString = nextParams.toString();
     const currentSearch = location.search.replace(/^\?/, '');
     if (searchString !== currentSearch) {
-      navigate({ search: searchString ? `?${searchString}` : '' }, { replace: true });
+      navigate({ search: searchString ? `?${searchString}` : '', hash: location.hash }, { replace: true, state: location.state });
     }
-  }, [search, category, tag, untagged, page, navigate, location.search]);
+  }, [search, category, tag, untagged, page, navigate, location.search, location.hash, location.state]);
 
   const vocab = useVocabulary();
   const params: Record<string, string> = { limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) };
@@ -173,7 +174,7 @@ export function Books({ basePath = '/curator/books' }: { basePath?: string }) {
             {(books.data?.books ?? []).map((b) => (
               <Link
                 key={b.id}
-                to={`${basePath}/${b.id}`}
+                to={`${basePath}/${encodeURIComponent(b.id)}`}
                 state={{ from: `${location.pathname}${location.search}` }}
                 className="book-card"
               >

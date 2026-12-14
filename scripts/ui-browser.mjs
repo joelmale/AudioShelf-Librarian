@@ -38,6 +38,8 @@ const USAGE = `Usage: npm run ui:browser -- --phase <${PHASES.join("|")}> [optio
   --output-dir <path>     Evidence directory (default: temp/<phase default>).
   --playwright-prefix <p> Playwright install outside the repo.
   --scenario <a,b>        P0 only: subset of fixture scenarios (default: all).
+  --preview               Open the P6 sample library in a local browser window.
+  --probe-failure <case>  P6 only: visible-label or undeclared-request (expected to fail).
   --help                  Show this message.
 
 Serves a prebuilt dist over loopback and fail-closes every request the selected
@@ -57,6 +59,14 @@ ${USAGE}`);
 }
 
 const { phase } = await import(`./ui-browser/phases/${requested}.mjs`);
+const preview = process.argv.includes("--preview");
+const probe = option("--probe-failure");
+if ((preview || probe !== undefined || process.argv.includes("--probe-failure")) &&
+  (requested !== "p6" || (preview && process.argv.includes("--probe-failure")) ||
+    (process.argv.includes("--probe-failure") && !["visible-label", "undeclared-request"].includes(probe)))) {
+  console.error("Use --preview or --probe-failure <visible-label|undeclared-request> with P6.");
+  process.exit(2);
+}
 
 const dist = resolve(option("--dist") ?? defaultDist);
 const outputDir = resolve(option("--output-dir") ?? join(repositoryRoot, "temp", phase.defaultOutput));
@@ -76,11 +86,19 @@ await mkdir(outputDir, { recursive: true });
 
 const { chromium } = loadPlaywright(playwrightPrefix);
 const server = await staticServer(dist);
-const browser = await chromium.launch({ headless: true });
-
+let browser;
 try {
-  await phase.run({ browser, origin: server.origin, outputDir, viewports: phase.viewports });
+  browser = await chromium.launch({ headless: !preview });
+  if (preview) {
+    const { runPreview } = await import("./ui-browser/preview.mjs");
+    await runPreview({ browser, origin: server.origin });
+  } else {
+    await phase.run({ browser, origin: server.origin, outputDir, viewports: phase.viewports, probe });
+  }
 } finally {
-  await browser.close();
-  await server.close();
+  try {
+    await browser?.close();
+  } finally {
+    await server.close();
+  }
 }

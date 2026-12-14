@@ -35,8 +35,10 @@ export const OrganizationHistory: React.FC = () => {
     return () => clearInterval(interval);
   }, []);
 
-  const undoBatch = async (batchId: string) => {
-    if (!window.confirm("Undo this batch and restore its files to their recorded source locations?")) return;
+  const undoBatch = async (batch: HistoryBatch) => {
+    const batchId = batch.id;
+    const titles = batch.actions.map(action => action.book.title || action.target_path).join("\n");
+    if (!window.confirm(`Undo all file moves in this batch?\n\n${titles}\n\nDownloads and Audiobookshelf edits will not be reversed.`)) return;
     setLoading(true);
     try {
       const res = await fetch("/api/librarian/scan/history/" + encodeURIComponent(batchId) + "/undo", { method: "POST" });
@@ -79,7 +81,7 @@ export const OrganizationHistory: React.FC = () => {
               </div>
               <button 
                 className="v2-button v2-button-secondary" 
-                onClick={() => undoBatch(batch.id)} 
+                onClick={() => undoBatch(batch)}
                 disabled={loading}
                 style={{ padding: '4px 12px', fontSize: '0.75rem' }}
                 title="Undo this specific batch of changes"

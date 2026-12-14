@@ -142,6 +142,38 @@ describe("ingest job safety persistence", () => {
     owner.close();
   });
 
+  it("recovers an interrupted listing lookup as an import without changing completion evidence", () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "audioshelf-ingest-recover-listing-"));
+    temporaryDirectories.push(directory);
+    const dbPath = path.join(directory, "curator.db");
+    const action = {
+      action_type: "move", source_path: path.join(directory, "inbox", "Book"), target_path: path.join(directory, "library", "Book"),
+      reason: "", executed: false, success: false, book: { title: "Book" },
+    } as OrganizationAction;
+    const owner = new IngestStore(dbPath);
+    const jobId = owner.create(action.source_path);
+    const itemId = owner.addItem(jobId, action);
+    owner.transitionItem(itemId, "finalized", "Kept warning", null, { listing: "unconfirmed" });
+    const recorded = owner.getItem(itemId)!;
+    owner.close();
+
+    const restarted = new IngestStore(dbPath);
+    try {
+      expect(restarted.get(jobId)?.state).toBe("complete");
+      expect(restarted.getItem(itemId)).toMatchObject({
+        state: "complete", attempts: recorded.attempts, error: "Kept warning",
+        updatedAt: recorded.updatedAt, listingEvidence: { listing: "unconfirmed" },
+      });
+    } finally { restarted.close(); }
+
+    // A previous image can still use its positional INSERT on the same database.
+    const legacy = new Database(dbPath);
+    try {
+      expect(legacy.prepare("INSERT INTO ingest_job_items VALUES(?,?,?,?,0,NULL,NULL,?)")
+        .run("legacy-second-item", jobId, "discovered", JSON.stringify(action), Date.now()).changes).toBe(1);
+    } finally { legacy.close(); }
+  });
+
   it("dismisses a completed item by source path so a restored folder is not re-imported", () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "audioshelf-ingest-undo-"));
     temporaryDirectories.push(directory);

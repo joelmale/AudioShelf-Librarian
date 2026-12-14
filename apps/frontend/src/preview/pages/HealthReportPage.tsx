@@ -76,7 +76,7 @@ export function HealthReportPage() {
                 <strong className={libHealth.data.health?.metadata.status === 'Attention' ? 'bad' : 'ok'}>{libHealth.data.health?.metadata.status}</strong>
               </div>
               <div style={{ marginTop: '1.5rem' }}>
-                <Link to="/curate/tags" className="v2-button v2-button-secondary">Review missing tags</Link>
+                <Link to="/library/books?untagged=true&search=&category=&tag=&page=0" className="v2-button v2-button-secondary">Review missing tags</Link>
               </div>
             </div>
 
@@ -94,7 +94,7 @@ export function HealthReportPage() {
                 </strong>
               </div>
               <div style={{ marginTop: '1.5rem' }}>
-                <Link to="/curate/realign" className="v2-button v2-button-secondary">Review alignment</Link>
+                <Link to="/library/manage/files" className="v2-button v2-button-secondary">Review alignment</Link>
               </div>
             </div>
 

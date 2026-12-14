@@ -384,7 +384,8 @@ export const BestsellerLists: React.FC<BestsellerListsProps> = ({ onSearch }) =>
       onSearch(book, query, returnUrl);
     } else {
       navigate(
-        `/discover/search?q=${encodeURIComponent(query)}&returnTo=${encodeURIComponent(returnUrl)}`,
+        `/discover/search?q=${encodeURIComponent(query)}&returnTo=${encodeURIComponent(returnUrl)}&` +
+          new URLSearchParams({ candidateId: book.id || consensusKey(book), title: book.title, author: book.author }),
       );
     }
   };

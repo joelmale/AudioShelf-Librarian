@@ -6,8 +6,9 @@ import { AudiobookBayService } from "./audiobookbay.js";
 import { QBittorrentService, type QbitTorrent } from "./qbittorrent.js";
 import type { IngestJobItem, IngestStore } from "../ingestStore.js";
 import { COLLECTION_REVIEW_REASON } from "./audioLayout.js";
+import { completedBook, isPackParent, projectImportOutcome } from "./importListings.js";
 
-/** Statuses an ingest event may still advance. Terminal ones are never reopened. */
+/** Path-based correlation is restricted to open records. Retry and Undo need an exact item ID. */
 const OPEN_STATUSES: AcquisitionStatus[] = ["importing", "processing", "downloading", "seeding", "needs_review"];
 
 /** A finished download should import within a minute; this is far past that. */
@@ -29,9 +30,10 @@ function acquisitionMatchesItem(acq: Acquisition, item: IngestJobItem): boolean 
 }
 
 /** What an ingest item's state means for the acquisition that produced it. */
-export function statusForIngestItem(item: IngestJobItem): { status: AcquisitionStatus; detail: string } {
-  if (item.state === "complete" || item.absItemId) {
-    return { status: "shelved", detail: "Shelved successfully in library" };
+export function statusForIngestItem(item: IngestJobItem, projectListing = projectImportOutcome): { status: AcquisitionStatus; detail: string } {
+  if (item.state === "complete") {
+    // Preserve the terminal database value. The public label follows listing evidence.
+    return { status: "shelved", detail: projectListing(item)?.label ?? "Imported" };
   }
   if (item.state === "failed") {
     return { status: "failed", detail: item.error || "Library ingest failed" };
@@ -72,6 +74,7 @@ export class AcquisitionService {
     private readonly abbService: AudiobookBayService = new AudiobookBayService(),
     private readonly qbtService: QBittorrentService = new QBittorrentService(),
     private readonly ingestStore?: IngestStore,
+    private readonly projectListing = projectImportOutcome,
   ) {}
 
   async startAcquisition(params: StartAcquisitionParams): Promise<StartAcquisitionResult> {
@@ -79,7 +82,7 @@ export class AcquisitionService {
 
     // Check for existing in-progress acquisition (idempotency)
     const existing = this.db.findActiveAcquisition(bookUrl, candidateId);
-    if (existing && !["failed", "needs_confirmation"].includes(existing.status)) {
+    if (existing) {
       return { acquisition: existing, duplicate: true };
     }
 
@@ -157,7 +160,7 @@ export class AcquisitionService {
 
   reconcileTorrents(torrents: QbitTorrent[], now = Date.now()): void {
     const active = this.db.listAcquisitions({
-      status: ["requested", "downloading", "seeding"],
+      status: ["requested", "downloading", "seeding", "needs_confirmation"],
     });
 
     for (const acq of active) {
@@ -180,7 +183,7 @@ export class AcquisitionService {
             torrentName: match.name,
           });
         }
-      } else if (now - acq.updatedAt >= MISSING_TORRENT_MS) {
+      } else if (acq.status !== "needs_confirmation" && now - acq.updatedAt >= MISSING_TORRENT_MS) {
         // Deleted from qBittorrent (or never added): nothing will ever advance
         // this row, and it would otherwise read as downloading indefinitely.
         this.db.updateAcquisition(acq.id, {
@@ -204,13 +207,24 @@ export class AcquisitionService {
   }
 
   onIngestItemUpdated(item: IngestJobItem): void {
-    const all = this.db.listAcquisitions({ status: OPEN_STATUSES });
-    const match = all.find((a) => acquisitionMatchesItem(a, item));
+    if (isPackParent(item) && item.state === "complete") return; // Updated with counts by onCollectionProgress.
+    const all = this.db.listAcquisitions({ status: [...OPEN_STATUSES, "failed", "shelved"] });
+    const match = all.find(a => a.ingestItemId === item.id)
+      ?? all.find(a => !a.ingestItemId && OPEN_STATUSES.includes(a.status) && acquisitionMatchesItem(a, item));
     if (!match) return;
+    if (match.status === "shelved") {
+      if (isPackParent(item) && item.state === "discovered") {
+        this.db.updateAcquisition(match.id, { status: "needs_review", detail: "A book was restored. Review the multi-book import." });
+      } else if (item.state === "discarded") {
+        this.db.updateAcquisition(match.id, { status: "dismissed", absItemId: null, detail: "Import undone" });
+      }
+      return;
+    }
+    if (match.status === "failed" && item.state === "discovered") return;
 
     if (item.action.reason === COLLECTION_REVIEW_REASON && item.state === "discovered"
       && /^\d+ books imported,/.test(match.detail ?? "")) return;
-    const next = statusForIngestItem(item);
+    const next = statusForIngestItem(item, this.projectListing);
     this.db.updateAcquisition(match.id, {
       ...next,
       ...(next.status === "shelved" ? { absItemId: item.absItemId, progress: 100 } : {}),
@@ -269,14 +283,26 @@ export class AcquisitionService {
    */
   sweepStuck(ingestItems: IngestJobItem[], now = Date.now(), staleMs = STALE_ACQUISITION_MS): number {
     let changed = 0;
+    for (const acq of this.db.listAcquisitions({ status: ["failed", "shelved"] })) {
+      if (!acq.ingestItemId) continue;
+      const linked = ingestItems.find(item => item.id === acq.ingestItemId) ?? this.ingestStore?.getItem(acq.ingestItemId);
+      if (!linked) continue;
+      // The ingest transaction may have committed just before a restart
+      // prevented the acquisition listener from seeing a child's Undo.
+      const undone = linked.state === "discarded" || (linked.state === "discovered" && isPackParent(linked));
+      if ((acq.status === "failed" && completedBook(linked)) || (acq.status === "shelved" && undone)) {
+        this.onIngestItemUpdated(linked);
+        changed++;
+      }
+    }
     for (const acq of this.db.listAcquisitions({ status: ["requested", "importing", "processing", "seeding"] })) {
-      const match = acq.inboxPath
+      const match = acq.ingestItemId ? ingestItems.find(item => item.id === acq.ingestItemId) : acq.inboxPath
         ? ingestItems
             .filter((item) => item.action.source_path && samePath(item.action.source_path, acq.inboxPath!))
             .sort((a, b) => b.updatedAt - a.updatedAt)[0]
         : undefined;
       if (match) {
-        const next = statusForIngestItem(match);
+        const next = statusForIngestItem(match, this.projectListing);
         if (next.status !== acq.status || next.detail !== acq.detail) {
           this.onIngestItemUpdated(match);
           changed++;
@@ -314,7 +340,7 @@ export class AcquisitionService {
     const acq = this.db.getAcquisition(id);
     if (!acq) return null;
 
-    if (!["failed", "needs_confirmation"].includes(acq.status)) {
+    if (acq.status !== "failed" || acq.ingestItemId || acq.inboxPath || acq.torrentHash) {
       return acq;
     }
 

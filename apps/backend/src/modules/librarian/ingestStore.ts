@@ -3,9 +3,11 @@ import { realpathSync, statSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import Database from 'better-sqlite3';
 import type { OrganizationAction } from '@audioshelf/shared';
+import type { ListingEvidence } from './services/importListings.js';
+import { COLLECTION_REVIEW_REASON } from './services/audioLayout.js';
 
 export type IngestState = 'discovered'|'approved'|'staging'|'finalized'|'scan_requested'|'abs_item_resolved'|'enriched'|'complete'|'failed'|'cancelled'|'discarded';
-export interface IngestJobItem { id:string; jobId:string; state:IngestState; action:OrganizationAction; attempts:number; error:string|null; absItemId:string|null; updatedAt:number }
+export interface IngestJobItem { id:string; jobId:string; state:IngestState; action:OrganizationAction; attempts:number; error:string|null; absItemId:string|null; updatedAt:number; listingEvidence?:ListingEvidence }
 export interface IngestJob { id:string; state:IngestState; targetDir:string; libraryId:string|null; planOnly:boolean; createdAt:number; updatedAt:number; items:IngestJobItem[] }
 interface IngestItemRow { id:string; job_id:string; state:IngestState; action_json:string; attempts:number; error:string|null; abs_item_id:string|null; updated_at:number }
 interface IngestJobRow { id:string; state:IngestState; target_dir:string; library_id:string|null; plan_only:number; created_at:number; updated_at:number }
@@ -27,6 +29,7 @@ export class IngestStore {
     this.db.exec(`CREATE TABLE IF NOT EXISTS ingest_jobs(id TEXT PRIMARY KEY,state TEXT NOT NULL,target_dir TEXT NOT NULL,library_id TEXT,plan_only INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS ingest_job_items(id TEXT PRIMARY KEY,job_id TEXT NOT NULL REFERENCES ingest_jobs(id) ON DELETE CASCADE,state TEXT NOT NULL,action_json TEXT NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,error TEXT,abs_item_id TEXT,updated_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS idx_ingest_items_job ON ingest_job_items(job_id);
+      CREATE TABLE IF NOT EXISTS ingest_listing_evidence(item_id TEXT PRIMARY KEY REFERENCES ingest_job_items(id) ON DELETE CASCADE,evidence_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS ingest_collections(source TEXT PRIMARY KEY, review_json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS ingest_collection_generations(source TEXT NOT NULL, identity TEXT NOT NULL, review_json TEXT NOT NULL, PRIMARY KEY(source,identity));
       CREATE TABLE IF NOT EXISTS ingest_collection_archive_parents(item_id TEXT PRIMARY KEY REFERENCES ingest_job_items(id) ON DELETE CASCADE, source TEXT NOT NULL, identity TEXT NOT NULL, primary_parent INTEGER NOT NULL);
@@ -35,14 +38,28 @@ export class IngestStore {
     const jobColumns = this.db.prepare('PRAGMA table_info(ingest_jobs)').all() as Array<{name:string}>;
     if (!jobColumns.some((column) => column.name === 'plan_only')) this.db.exec('ALTER TABLE ingest_jobs ADD COLUMN plan_only INTEGER NOT NULL DEFAULT 0');
     if (options.recoverInterrupted === false) return;
-    this.db.prepare("UPDATE ingest_jobs SET state='failed',updated_at=? WHERE state IN ('staging','finalized','scan_requested','abs_item_resolved','enriched')").run(Date.now());
-    this.db.prepare("UPDATE ingest_job_items SET state='failed',error=COALESCE(error,'Interrupted by restart'),updated_at=? WHERE state IN ('staging','finalized','scan_requested','abs_item_resolved','enriched')").run(Date.now());
+    this.db.transaction(() => {
+      const affected = this.db.prepare("SELECT DISTINCT job_id FROM ingest_job_items WHERE state IN ('staging','finalized','scan_requested','abs_item_resolved','enriched')").all() as { job_id: string }[];
+      this.db.prepare("UPDATE ingest_job_items SET state='failed',error=COALESCE(error,'Interrupted by restart'),updated_at=? WHERE state='staging'").run(Date.now());
+      // Finalization only starts after a successful move. Recovery must never
+      // offer another move just because the ABS lookup did not finish.
+      this.db.prepare("UPDATE ingest_job_items SET state='complete' WHERE state IN ('finalized','scan_requested','abs_item_resolved','enriched')").run();
+      for (const { job_id } of affected) this.recompute(job_id);
+    })();
   }
   private sourceIdentity(source: string): string | undefined {
     try {
       const stat = statSync(source, { bigint: true, throwIfNoEntry: false });
       return stat?.isDirectory() && stat.ino ? `${stat.dev}:${stat.ino}` : undefined;
     } catch { return undefined; }
+  }
+  readParentCollection(parent: IngestJobItem): string | undefined {
+    if (!this.isCurrentCollectionParent(parent)) return;
+    const source = path.resolve(parent.action.source_path);
+    // Match Inbox ordering for older holds sharing an unbound source.
+    const current = this.collectionReviewItems(COLLECTION_REVIEW_REASON).find(item =>
+      path.resolve(item.action.source_path) === source && this.isCurrentCollectionParent(item));
+    if (current?.id === parent.id) return this.readCollection(source);
   }
   readCollection(source: string): string | undefined {
     const identity = this.sourceIdentity(source);
@@ -128,7 +145,7 @@ export class IngestStore {
       WHERE j.plan_only=0 AND i.state IN ('discovered','failed','complete')
       AND json_extract(i.action_json,'$.action_type')='error'
       AND json_extract(i.action_json,'$.reason')=?
-      ORDER BY i.updated_at DESC`).all(reason) as IngestItemRow[];
+      ORDER BY i.updated_at DESC, i.rowid DESC`).all(reason) as IngestItemRow[];
     return rows.map(row => this.mapItem(row));
   }
   registerCollectionAction(jobId: string, action: OrganizationAction, source: string, serialize: (itemId: string) => string): string {
@@ -150,12 +167,28 @@ export class IngestStore {
   }
   create(targetDir:string, libraryId?:string, planOnly=false): string { const id=randomUUID(), now=Date.now(); this.db.prepare('INSERT INTO ingest_jobs(id,state,target_dir,library_id,plan_only,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(id,'discovered',targetDir,libraryId??null,planOnly?1:0,now,now); return id; }
   addItem(jobId:string, action:OrganizationAction): string { const id=randomUUID(); this.db.prepare('INSERT INTO ingest_job_items VALUES(?,?,?,?,0,NULL,NULL,?)').run(id,jobId,'discovered',JSON.stringify(action),Date.now()); this.touch(jobId); this.notify(id); return id; }
-  transitionItem(id:string,state:IngestState,error?:string|null,absItemId?:string|null):void {
+  transitionItem(id:string,state:IngestState,error?:string|null,absItemId?:string|null,listingEvidence?:ListingEvidence):void {
     const row=this.db.prepare('SELECT job_id FROM ingest_job_items WHERE id=?').get(id) as {job_id:string}|undefined;
     if(!row) throw new Error('Ingest item not found');
-    this.db.prepare('UPDATE ingest_job_items SET state=?,error=?,abs_item_id=COALESCE(?,abs_item_id),attempts=attempts+1,updated_at=? WHERE id=?').run(state,error??null,absItemId??null,Date.now(),id);
-    this.recompute(row.job_id);
+    this.db.transaction(() => {
+      this.db.prepare('UPDATE ingest_job_items SET state=?,error=?,abs_item_id=COALESCE(?,abs_item_id),attempts=attempts+1,updated_at=? WHERE id=?').run(state,error??null,absItemId??null,Date.now(),id);
+      if (listingEvidence) this.writeListing(id, listingEvidence);
+      this.recompute(row.job_id);
+    })();
     this.notify(id);
+  }
+  /** Update matching evidence without creating a new import or changing the completion date. */
+  updateListing(id: string, evidence: ListingEvidence, absItemId: string | null): boolean {
+    return this.db.transaction(() => {
+      const result = this.db.prepare("UPDATE ingest_job_items SET abs_item_id=? WHERE id=? AND state='complete'")
+        .run(absItemId, id);
+      if (result.changes > 0) this.writeListing(id, evidence);
+      return result.changes > 0;
+    })();
+  }
+  private writeListing(id: string, evidence: ListingEvidence): void {
+    this.db.prepare('INSERT INTO ingest_listing_evidence VALUES(?,?) ON CONFLICT(item_id) DO UPDATE SET evidence_json=excluded.evidence_json')
+      .run(id, JSON.stringify(evidence));
   }
   /**
    * Every state change must reach the listeners, not just `transitionItem`.
@@ -208,6 +241,7 @@ export class IngestStore {
     const resolved = path.resolve(sourcePath);
     const rows = this.db.prepare(`SELECT i.id,i.job_id,i.action_json FROM ingest_job_items i WHERE i.state!='discarded'`).all() as Array<{id:string;job_id:string;action_json:string}>;
     const ids:string[] = [];
+    const reopened: string[] = [];
     const jobIds = new Set<string>();
     const now = Date.now();
     this.db.transaction(() => {
@@ -219,9 +253,23 @@ export class IngestStore {
         ids.push(row.id);
         jobIds.add(row.job_id);
       }
+      // Undo restores a staged book, not the original pack directory. Follow
+      // the recorded child ID to reopen only the corresponding review.
+      if (ids.length) {
+        for (const parent of this.collectionReviewItems(COLLECTION_REVIEW_REASON)) {
+          if (parent.state !== 'complete') continue;
+          const record = this.readParentCollection(parent);
+          if (!record) continue;
+          const groups = (JSON.parse(record) as { groups: { itemId?: string }[] }).groups;
+          if (!groups.some(group => group.itemId && ids.includes(group.itemId))) continue;
+          this.db.prepare("UPDATE ingest_job_items SET state='discovered',error=NULL,updated_at=? WHERE id=?").run(now, parent.id);
+          reopened.push(parent.id);
+          jobIds.add(parent.jobId);
+        }
+      }
       for (const jobId of jobIds) this.recompute(jobId);
     })();
-    for (const id of ids) this.notify(id);
+    for (const id of [...ids, ...reopened]) this.notify(id);
     return ids.length;
   }
   pendingReviewItems():IngestJobItem[] {
@@ -236,6 +284,9 @@ export class IngestStore {
   }
   cancelJob(id:string):void { this.db.prepare("UPDATE ingest_job_items SET state='cancelled',updated_at=? WHERE job_id=? AND state NOT IN ('complete','cancelled')").run(Date.now(),id); this.db.prepare("UPDATE ingest_jobs SET state='cancelled',updated_at=? WHERE id=?").run(Date.now(),id); }
   get(id:string):IngestJob|undefined { const job=this.db.prepare('SELECT * FROM ingest_jobs WHERE id=?').get(id) as IngestJobRow|undefined; return job?this.map(job):undefined; }
+  getLibraryId(id: string): string | null | undefined {
+    return (this.db.prepare('SELECT library_id FROM ingest_jobs WHERE id=?').get(id) as { library_id: string | null } | undefined)?.library_id;
+  }
   list():IngestJob[] { return (this.db.prepare('SELECT * FROM ingest_jobs ORDER BY created_at DESC LIMIT 100').all() as IngestJobRow[]).map(r=>this.map(r)); }
   hasActiveJobForTarget(targetDir: string): boolean {
     if (this.readCollection(path.resolve(targetDir))) return true;
@@ -258,7 +309,10 @@ export class IngestStore {
     return row?.at ?? null;
   }
   close():void { this.db.close(); }
-  private mapItem(i:IngestItemRow):IngestJobItem { return {id:i.id,jobId:i.job_id,state:i.state,action:JSON.parse(i.action_json) as OrganizationAction,attempts:i.attempts,error:i.error,absItemId:i.abs_item_id,updatedAt:i.updated_at}; }
+  private mapItem(i:IngestItemRow):IngestJobItem {
+    const evidence = i.state === 'complete' ? this.db.prepare('SELECT evidence_json FROM ingest_listing_evidence WHERE item_id=?').get(i.id) as { evidence_json: string } | undefined : undefined;
+    return {id:i.id,jobId:i.job_id,state:i.state,action:JSON.parse(i.action_json) as OrganizationAction,attempts:i.attempts,error:i.error,absItemId:i.abs_item_id,updatedAt:i.updated_at,...(evidence ? { listingEvidence: JSON.parse(evidence.evidence_json) as ListingEvidence } : {})};
+  }
   private map(r:IngestJobRow):IngestJob { const items=(this.db.prepare('SELECT * FROM ingest_job_items WHERE job_id=? ORDER BY updated_at').all(r.id) as IngestItemRow[]).map(i=>this.mapItem(i)); return {id:r.id,state:r.state,targetDir:r.target_dir,libraryId:r.library_id,planOnly:r.plan_only===1,createdAt:r.created_at,updatedAt:r.updated_at,items}; }
   private touch(id:string):void { this.db.prepare('UPDATE ingest_jobs SET updated_at=? WHERE id=?').run(Date.now(),id); }
   private recompute(id:string):void { const states=(this.db.prepare('SELECT state FROM ingest_job_items WHERE job_id=?').all(id) as Array<{state:IngestState}>).map(r=>r.state); const state:IngestState=states.some(s=>s==='failed')?'failed':states.length&&states.every(s=>s==='complete'||s==='discarded')?'complete':states.some(s=>s==='staging')?'staging':'discovered'; this.db.prepare('UPDATE ingest_jobs SET state=?,updated_at=? WHERE id=?').run(state,Date.now(),id); }
