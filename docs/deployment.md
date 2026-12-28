@@ -2,6 +2,10 @@
 
 The application is deployed using a Docker container, published automatically to the GitHub Container Registry (`ghcr.io`).
 
+See [ABS listener profiles](abs-listener-profiles.md) before enabling `ABS_LISTENER_ENABLED`.
+In listener mode, management requests require a verified OIDC administrator.
+Without OIDC the listener portal remains available and management access is closed.
+
 ## Environment Variables
 
 When configuring the container in your `docker-compose.yml` or Dockhand stack, use the following environment variables:

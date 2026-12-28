@@ -14,7 +14,11 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       PORT: "3050"
       DB_PATH: /app/data/curator.db
+      ABS_LISTENER_ENABLED: ${ABS_LISTENER_ENABLED:-false}
       AUTH_ENABLED: ${AUTH_ENABLED:-false}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_ADMIN_GROUP: ${OIDC_ADMIN_GROUP:-audioshelf-admin}
       WEBHOOK_ENABLED: ${WEBHOOK_ENABLED:-false}
       ABS_SOCKET_ENABLED: ${ABS_SOCKET_ENABLED:-false}
       MCP_ENABLED: ${MCP_ENABLED:-false}

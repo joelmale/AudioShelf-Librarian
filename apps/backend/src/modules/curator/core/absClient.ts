@@ -83,6 +83,30 @@ export class ABSClient {
     return data.libraries;
   }
 
+  /** ABS applies the current listener's library, tag and explicit-content
+   * permissions before returning items. Never query with the mirror token. */
+  async visibleBookIds(): Promise<Set<string>> {
+    const ids = new Set<string>();
+    const schema = z.object({
+      results: z.array(z.object({ id: z.string().min(1) })),
+      page: z.number(), total: z.number().optional(),
+    });
+    for (const library of await this.getLibraries()) {
+      if (library.mediaType !== 'book') continue;
+      let count = 0;
+      for (let page = 0; ; page++) {
+        const path = '/api/libraries/' + encodeURIComponent(library.id) +
+          '/items?minified=1&limit=500&page=' + page;
+        const data = await this.request('GET', path, schema);
+        if (data.page !== page || page > 1000) throw new ValidationError('Invalid ABS page');
+        for (const item of data.results) ids.add(item.id);
+        count += data.results.length;
+        if (!data.results.length || (data.total !== undefined && count >= data.total)) break;
+      }
+    }
+    return ids;
+  }
+
   /** Fetch ALL pages of items for a library (adversarial B3). */
   async getLibraryItems(libraryId: string): Promise<ABSLibraryItem[]> {
     const items: ABSLibraryItem[] = [];
@@ -120,7 +144,11 @@ export class ABSClient {
    */
   async getListeningProgress(now: number): Promise<ListeningProgress[]> {
     const data = await this.request('GET', '/api/me', absMeResponseSchema);
-    const rows = data.mediaProgress ?? [];
+    return this.mapProgress(data.mediaProgress ?? [], now);
+  }
+
+  /** Map the already verified /me response without a second account lookup. */
+  mapProgress(rows: NonNullable<z.infer<typeof absMeResponseSchema>['mediaProgress']>, now: number): ListeningProgress[] {
     const out: ListeningProgress[] = [];
     for (const row of rows) {
       // ABS reports `progress` as a 0..1 fraction, but older rows sometimes

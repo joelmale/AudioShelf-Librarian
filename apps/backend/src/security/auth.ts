@@ -14,6 +14,7 @@ declare global {
   namespace Express { interface Request { principal?: { subject: string; role: Role; libraries: string[]; claims: JWTPayload } } }
 }
 
+export const listenerEnabled = process.env.ABS_LISTENER_ENABLED?.toLowerCase() === 'true';
 const enabled = process.env.AUTH_ENABLED?.toLowerCase() === "true";
 const issuer = process.env.OIDC_ISSUER?.replace(/\/$/, "");
 const audience = process.env.OIDC_AUDIENCE;
@@ -57,12 +58,17 @@ export async function verifyAccessToken(token: string) {
 }
 
 export async function authenticate(req: Request, res: Response, next: NextFunction): Promise<void> {
-  if (req.path === "/webhooks/abs") { next(); return; }
+  // In listener mode the old surface includes global data and admin actions.
+  // An ABS cookie is never authorization for it, including when OIDC is off.
+  if (req.method === 'POST' && req.baseUrl === '/api' && req.path === '/webhooks/abs') { next(); return; }
+  if (listenerEnabled && !enabled) { res.sendStatus(403); return; }
   if (!enabled) { req.principal = { subject: "internal", role: "administrator", libraries: [], claims: {} }; next(); return; }
   const token = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
   if (!token || !issuer || !audience) { res.status(401).json({ error: "Authentication required" }); return; }
   try {
-    req.principal = await verifyAccessToken(token); next();
+    req.principal = await verifyAccessToken(token);
+    if (listenerEnabled && req.principal.role !== 'administrator') { res.sendStatus(403); return; }
+    next();
   } catch { res.status(401).json({ error: "Invalid or expired access token" }); }
 }
 

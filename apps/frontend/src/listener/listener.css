@@ -1,0 +1,32 @@
+.ls-app { max-width: 1060px; margin: auto; padding: 24px clamp(16px,4vw,48px) 60px; color: #17333c; }
+.ls-app header, .ls-intro, .ls-app nav, .ls-app strong, .ls-tools, .ls-app button {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.ls-app header, .ls-intro { justify-content: space-between; padding: 12px 0 20px; }
+.ls-app header { border-bottom: 1px solid #ccd7d4; }
+.ls-app header strong { font-size: 20px; }
+.ls-app fieldset { border: 0; margin: 0; min-width: 0; padding: 0; }
+.ls-app h1 { font: 600 clamp(28px,4vw,40px)/1.12 Georgia,serif; margin: 0; }
+.ls-app h2 { font: 600 21px/1.2 Georgia,serif; margin: 8px 0 0; }
+.ls-app p { line-height: 1.5; margin: 6px 0; }
+.ls-app small { color: #49646a; font-size: 13px; }
+.ls-app button, .ls-app input:not([type=checkbox]) {
+  font: inherit; min-height: 42px; padding: 10px 14px; border: 1px solid #bdcfca;
+  background: #fff; color: #164341; border-radius: 12px; box-sizing: border-box;
+}
+.ls-app button { cursor: pointer; font-size: 14px; font-weight: 600; justify-content: center; }
+.ls-app button:hover { border-color: #19746d; }
+.ls-app button svg { height: 17px; width: 17px; }
+.ls-app button[aria-pressed=true], .ls-app .ls-primary { background: #135c56; color: white; border-color: #135c56; }
+.ls-app button:disabled { opacity: .65; cursor: progress; }
+.ls-app input:not([type=checkbox]) { display: block; width: 100%; margin-top: 8px; }
+.ls-app nav { margin-bottom: 18px; gap: 6px; }
+.ls-intro { padding: 32px 0; }
+.ls-intro > div:first-child { max-width: 580px; }
+.ls-panel { border: 1px solid #dce2db; background: #fffefa; border-radius: 18px; padding: 22px; overflow-wrap: anywhere; }
+.ls-form { max-width: 570px; display: grid; gap: 16px; }
+.ls-login { max-width: 400px; margin: 9vh auto; padding: clamp(20px,4vw,40px); box-shadow: 0 16px 50px #19474410; }
+.ls-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(280px,100%),1fr)); gap: 14px; margin: 14px 0; }
+.ls-grid article { display: flex; flex-direction: column; align-items: flex-start; }
+.ls-grid .ls-tools { margin-top: auto; padding-top: 20px; }
+.ls-app [role=alert] { color: #913737; padding: 12px; }

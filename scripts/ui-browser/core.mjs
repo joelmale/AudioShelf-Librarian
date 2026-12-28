@@ -119,6 +119,10 @@ export async function installFixtures(context, origin, report, fixture) {
       await route.abort();
       return;
     }
+    if (url.pathname === "/api/listener/mode" && request.method() === "GET") {
+      await route.fulfill(json({ enabled: false }));
+      return;
+    }
     const body = fixture(url.pathname, url.search, request.method(), request.postData());
     if (body !== undefined) {
       requests.push(`FIXTURE ${request.method()} ${url.pathname}`);

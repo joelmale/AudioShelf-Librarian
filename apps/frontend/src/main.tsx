@@ -4,7 +4,7 @@ import { BrowserRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ToastProvider } from './features/curator/toast.js';
 
-import { App } from "./App.js";
+import { AppGate } from "./AppGate.js";
 import { installAuthFetch } from "./auth/installAuthFetch.js";
 import "./styles/theme.css";
 import "./features/curator/styles.css";
@@ -21,7 +21,7 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
         <ToastProvider>
-          <App />
+          <AppGate />
         </ToastProvider>
       </BrowserRouter>
     </QueryClientProvider>

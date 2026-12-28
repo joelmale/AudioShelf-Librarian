@@ -41,7 +41,11 @@ export function installAuthFetch(target: { fetch: typeof fetch } = globalThis): 
   const original = target.fetch.bind(target);
 
   target.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    if (!isAppRequest(requestUrl(input))) return original(input, init);
+    const url = requestUrl(input);
+    if (!isAppRequest(url)) return original(input, init);
+    // ABS login has its own cookie lifecycle, including expected 401s.
+    const path = new URL(url, window.location.origin).pathname;
+    if (path.startsWith('/api/listener/') && path !== '/api/listener/mode') return original(input, init);
 
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     const token = getAccessToken();

@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
+import { ListenerStore, listenerSchema } from './feedback/listenerStore.js';
 
 import { DBError, RevisionConflictError } from './errors.js';
 import type {
@@ -1054,6 +1055,7 @@ export interface EmbeddingCandidate {
 }
 
 const MIGRATIONS = `
+${listenerSchema}
 CREATE TABLE IF NOT EXISTS books (
   id TEXT PRIMARY KEY,
   title TEXT NOT NULL,
@@ -1594,6 +1596,10 @@ export function titlesMatch(titleA: string, titleB: string): boolean {
  */
 export class CuratorDb {
   private readonly db: Database.Database;
+
+  listener(server: string, absUser: string): ListenerStore {
+    return new ListenerStore(this.db, server, absUser);
+  }
 
   constructor(dbPath = process.env.DB_PATH ?? join(process.env.DATA_DIR ?? join(process.cwd(), 'data'), 'curator.db')) {
     try {

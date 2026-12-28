@@ -1,5 +1,12 @@
 # Current agent checkpoint
 
+## ABS listener profiles
+
+The [opt-in listener portal](abs-listener-profiles.md) covers local ABS sign-in,
+separate preferences, votes, progress, bookmarks and personalized library picks.
+Live two-account acceptance is pending. The [recommendation roadmap](AudioShelf-recommendation-review.md)
+and offline retrieval fixtures are the handoff for ranking evaluation.
+
 ## Narrated collection intake — 2026-12-14
 
 Intake groups numbered MP3s, discs, tape sides and credited anthology stories.

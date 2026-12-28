@@ -8,7 +8,8 @@ import { createLibrarianRouter } from "./modules/librarian/index.js";
 import { createSystemRouter } from "./modules/system/index.js";
 import { createCuratorRouter, createCuratorServices } from "./modules/curator/index.js";
 import { createMcpRouter, type McpRouterHandle } from "./modules/curator/mcp/server.js";
-import { authenticate, authEnabled, authorizeApi } from "./security/auth.js";
+import { listenerRouter } from "./modules/curator/api/listener.js";
+import { listenerEnabled, verifyAccessToken, authenticate, authEnabled, authorizeApi } from "./security/auth.js";
 
 const mcpEnabled = process.env.MCP_ENABLED?.toLowerCase() === "true";
 
@@ -26,13 +27,26 @@ async function main() {
   // Explicit approval includes every selected relative track path. Large
   // multipart collections exceed the default JSON limit even in one batch.
   app.post("/api/librarian/collections/:id", express.json({ limit: "1mb" }));
+  app.get('/api/listener/mode', async (req, res) => {
+    const token = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+    let operator = false;
+    if (listenerEnabled && authEnabled() && token) {
+      try { operator = (await verifyAccessToken(token)).role === 'administrator'; }
+      catch { /* A missing or invalid operator identity only gets the sign-in page. */ }
+    }
+    res.set('Cache-Control', 'private, no-store').json({ enabled: listenerEnabled, operator });
+  });
+  // Mount before the generic JSON parser so a malformed login is handled
+  // privately. Do not let stale sign-in forms fall through to management.
+  const personal = express.Router();
+  app.use('/api/listener', personal, (_req, res) => { res.sendStatus(404); });
   app.use(express.json());
 
   // Mount unified API
   const api = express.Router();
   api.use(authenticate);
   api.use(authorizeApi);
-  if (!authEnabled()) console.warn("AUTH_ENABLED=false: API access is unrestricted; use only on a trusted internal network");
+  if (!authEnabled() && !listenerEnabled) console.warn("AUTH_ENABLED=false: API access is unrestricted; use only on a trusted internal network");
 
   // Unified HTTP Server
   const server = app.listen(config.PORT, () => {
@@ -100,6 +114,7 @@ async function main() {
   // Built once: the bundle owns a SQLite connection and a running encode worker,
   // so the MCP mount below shares it rather than constructing a second one.
   const curatorServices = createCuratorServices();
+  if (listenerEnabled) personal.use(listenerRouter(curatorServices));
 
   const shutdownHooks: Array<() => Promise<void>> = [];
   api.use("/librarian", createLibrarianRouter(config, ws, {
