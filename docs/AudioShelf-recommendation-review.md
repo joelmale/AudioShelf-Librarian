@@ -1,8 +1,32 @@
 # AudioShelf Librarian recommendation engine
 
+## Branch status and handoff
+
+Start from `origin/codex/abs-listener-profiles` in a separate worktree or branch. The [listener implementation](https://github.com/joelmale/AudioShelf-Librarian/commit/effc3332992240f379c9f0f02b1313d139e3ea08) builds on `main` at `6ffd4ec`. See [setup and rollout checks](abs-listener-profiles.md).
+
+| Work | Status |
+| --- | --- |
+| ABS username and password sign-in, private profiles, bookmarks, preferences, progress, votes and personal library picks | Implemented behind `ABS_LISTENER_ENABLED`, off by default. Tested with simulated ABS accounts. |
+| Live validation with two ABS accounts and operator access checks | Pending. This branch has not been deployed. |
+| Offline recommendation evaluation | **Ready for a second agent now.** See the task below. |
+| Per-listener Desk conversations, Scout discovery and scheduled history sync | Planned. The current listener portal recommends mirrored library titles only. |
+
+### Second agent task — offline ranking evaluation
+
+1. Map [Q1 through Q10](phase-4-retrieval-query-proposal.md) to stable case IDs in [the query template](../scripts/fixtures/retrieval-acceptance-queries.v1.json). The template currently has six empty cases. Use the [acceptance parser](../apps/backend/src/modules/curator/core/retrieval/acceptance.ts) to check the format. Document which requirements need a separate planner or UI test.
+2. Write a review sheet in `docs/` for the top five results per case. Record relevance, first appealing rank, duplicate editions, series-order mistakes and hard-filter violations. Require zero hard-filter violations.
+3. Provide a reproducible offline example using synthetic data. Keep real snapshots, listener histories, private IDs and generated vectors from the private library out of Git. If no approved snapshot is available, mark real-library judgments pending. Never invent expected matches.
+4. In a private working copy, supply matching query vectors and the snapshot's embedding model. Run the [read-only harness](../apps/backend/src/modules/curator/core/retrieval/acceptanceCli.ts) from the repository root.
+
+```sh
+npm run acceptance:retrieval -- --snapshot path/to/library-snapshot.db --queries path/to/queries.json
+```
+
+**Acceptance** — All ten prompts are accounted for, the synthetic example runs offline and the handoff records which judgments still need a human. Keep this contribution focused on fixtures, evaluation tests and documentation. Coordinate before editing shared ranking code, authentication, database schemas or listener screens.
+
 ## Decision
 
-Resume from [main at 6ffd4ec](https://github.com/joelmale/AudioShelf-Librarian/tree/6ffd4ec9b0f8efc371e6a8c693d0c7834813840d), which matches the running container. Start in a clean worktree to preserve the local edits on `codex/activity-download-count`. Keep the Curator module responsible for recommendation quality. Let the existing Librarian acquisition workflow handle what happens after a user selects a title.
+Keep the Curator module responsible for recommendation quality. Let the existing Librarian acquisition workflow handle what happens after a user selects a title.
 
 **First milestone** — Link two real Audiobookshelf (ABS) accounts to separate listener profiles in one AudioShelf instance. Prove that both can use the same book with independent progress, votes, histories and recommendations. Complete this before activating scheduled history imports or tuning the ranker.
 
@@ -36,9 +60,9 @@ Use the listener's authenticated ABS client for [current-user progress and sessi
 3. A private library title never enters the other listener's results or model context. Direct requests for another listener's history, thread and saved IDs fail.
 4. Switching accounts in the same browser clears the previous user's results. Disabling an ABS account blocks further access and scheduled sync. Neither listener can administer the server.
 
-This design is based on the repository and ABS documentation. The deployed authentication mode and installed ABS login flow still need confirmation before implementation.
+The design above includes future capabilities. The first implementation identifies a server by its canonical ABS URL and stores session credentials in memory. Confirm the deployed sign-in flow and account permissions during staging validation.
 
-## What is working
+## Original assessment at 6ffd4ec
 
 The live readiness check reported 1,709 books, all tagged at the current schema, 1,657 with external metadata, 1,696 with current embeddings and 515 with grounded character or place entities. Refresh the 13 stale embeddings. Spot-check tags and settings before treating coverage as evidence of accuracy.
 
@@ -53,7 +77,7 @@ The live taste endpoint returned “Not enough listening or feedback signal yet�
 | Feedback and curation | Displayed lists, votes, saved candidate intents and acquisition workflow | Connect each vote to the exact displayed result. Keep Want, Later and Pass distinct from taste. Keep automatic acquisition opt-in. |
 | Collaborative filtering | No demonstrated population of overlapping listener histories | Defer user-to-user scoring. Consider curated list co-occurrence as a separate experiment once the baseline is measurable. |
 
-## Why the feedback loop breaks
+## Feedback gaps in the original Desk and Scout flows
 
 1. [Listening sync](https://github.com/joelmale/AudioShelf-Librarian/blob/6ffd4ec/apps/backend/src/modules/curator/api/routes/feedback.ts) has a backend endpoint. I found no active frontend or scheduled caller. The configured ABS account supplies the history. The listening and recommendation records currently lack listener-level separation.
 2. [Profile construction](https://github.com/joelmale/AudioShelf-Librarian/blob/6ffd4ec/apps/backend/src/modules/curator/core/feedback/tasteProfile.ts#L204) needs at least five distinct eligible positive books with embeddings. It skips every external-only vote. It also computes weights for negative feedback and then keeps just the vectors, losing the distinction between weak, old signals and strong, recent ones.
@@ -95,4 +119,4 @@ Ask one or two focused questions only when the answer would materially change th
 
 Run `npm run acceptance:retrieval` on the snapshot for reproducible rank comparisons. Separately test natural-language interpretation and final displayed results because precomputed vectors bypass planning. Compare the same candidate pools with taste off and on. Record human-rated relevance in the top five, hard-filter violations, duplicates, series mistakes and the rank of the first appealing title. Require zero hard-filter violations. Defer a vector database, a new graph store and additional ranking tables until measured errors or latency justify them.
 
-**Review scope** — 337 backend and 31 frontend tests passed in an isolated copy after reruns for environment issues. The local runtime was Node 26, while CI targets Node 24. This was a targeted run. The full suite and live ranking evaluation remain open. No application code, production data or configuration was changed.
+**Verification at effc333** — 1,949 backend tests passed and one was skipped. All 286 frontend tests passed. Typecheck, lint, build and bundle verification passed on Node 26. CI targets Node 24. Live two-account testing and human ranking evaluation remain open.
