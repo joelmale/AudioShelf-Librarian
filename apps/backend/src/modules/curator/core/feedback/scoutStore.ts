@@ -19,6 +19,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS listener_scout_work
 `;
 
 export interface ScoutVote {
+  votedAt: number;
+  title: string;
   providerId: number;
   work: string;
   author: string;
@@ -30,7 +32,7 @@ export class ScoutStore {
   constructor(private readonly db: Database.Database, private readonly listener: number) {}
 
   votes() {
-    return this.db.prepare(`SELECT provider AS providerId, work, author, genre, verdict
+    return this.db.prepare(`SELECT provider AS providerId, work, title, author, genre, verdict, voted_at AS votedAt
       FROM listener_scout_picks WHERE listener=? AND active=1`).all(this.listener) as ScoutVote[];
   }
 
@@ -41,7 +43,8 @@ export class ScoutStore {
 
   forget(slate: string, provider: number) {
     // Forget only this exact vote. Never clear a newer action on a different list.
-    this.db.prepare(`UPDATE listener_scout_picks SET active=0, verdict=NULL, voted_at=NULL
+    // Preserve the action timestamp so older lists cannot reinstate it.
+    this.db.prepare(`UPDATE listener_scout_picks SET active=0, verdict=NULL
       WHERE listener=? AND slate=? AND provider=? AND active=1`).run(this.listener, slate, provider);
   }
 
@@ -67,10 +70,15 @@ export class ScoutStore {
 
   vote(slate: string, provider: number, verdict: ScoutVote['verdict'] | null, now: number) {
     return this.db.transaction(() => {
-      const row = this.db.prepare(`SELECT work FROM listener_scout_picks
+      const row = this.db.prepare(`SELECT work, rowid AS issued FROM listener_scout_picks
         WHERE listener=? AND slate=? AND provider=? AND created_at>=?`)
-        .get(this.listener, slate, provider, now - 86_400_000) as { work: string } | undefined;
+        .get(this.listener, slate, provider, now - 86_400_000) as { work: string; issued: number } | undefined;
       if (!row) return false;
+      // A delayed action on an earlier list must not erase a newer edition's vote.
+      const newer = this.db.prepare(`SELECT 1 FROM listener_scout_picks
+        WHERE listener=? AND voted_at IS NOT NULL AND (provider=? OR work=?) AND rowid>?`)
+        .get(this.listener, provider, row.work, row.issued);
+      if (newer) return false;
       this.db.prepare(`UPDATE listener_scout_picks SET active=0
         WHERE listener=? AND active=1 AND (provider=? OR work=?)`).run(this.listener, provider, row.work);
       this.db.prepare(`UPDATE listener_scout_picks SET verdict=?, voted_at=?, active=?

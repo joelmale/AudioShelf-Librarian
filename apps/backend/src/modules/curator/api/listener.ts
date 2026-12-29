@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { ListenerSessions, credentials, lifetime, SignInRequired } from '../../../security/listenerSessions.js';
 import { changeSchema } from '../core/feedback/listenerStore.js';
 import { listenerShelf } from '../core/feedback/listenerShelf.js';
-import { rankScout, scoutSearch, scoutVote } from '../core/feedback/listenerScout.js';
+import { rankScout, resolveScoutVotes, scoutSearch, scoutVote } from '../core/feedback/listenerScout.js';
 import { searchScoutCatalog } from '../core/externalAudiobookLookup.js';
 import { ABSAuthError } from '../core/errors.js';
 import type { ApiServices } from './services.js';
@@ -81,9 +81,9 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     sessions.check(id, binding);
     const books = db.getAllBooks().filter(book => visible.has(book.id));
     const store = db.listener(server, user);
-    const state = store.read(new Set(books.map(b => b.id)), visible);
+    const state = resolveScoutVotes(books, store.read(new Set(books.map(b => b.id)), visible), store.scout.votes());
     const now = Date.now();
-    const picks = rankScout(catalog, books, state, store.scout.votes(), input.maxHours, now);
+    const picks = rankScout(catalog, books, state, input.maxHours, now);
     res.json({ ...store.scout.issue(picks, now),
       missingRuntimes: input.maxHours !== undefined && catalog.some(b => b.durationSeconds === null) });
   });
@@ -108,7 +108,7 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     res.sendStatus(db.listener(server, user).scout.vote(slateId, providerId, verdict, Date.now()) ? 204 : 404);
   });
 
-  router.post(['/open', '/sync', '/change', '/shown'], async (req, res) => {
+  router.post(['/open', '/sync', '/refresh', '/change', '/shown'], async (req, res) => {
     const id = key(req);
     const binding = req.path === '/open' ? undefined : req.get('x-listener-binding') ?? '';
     const change = req.path === '/change' ? changeSchema.safeParse(req.body) : null;
@@ -129,7 +129,7 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     if (change?.success) {
       if ('bookId' in change.data && !allowed.has(change.data.bookId)) { res.sendStatus(404); return; }
       if (!store.change(change.data, Date.now())) { res.sendStatus(404); return; }
-    } else {
+    } else if (req.path !== '/refresh') {
       const history = await client.getListeningSessions();
       sessions.check(id, current);
       const gaps = new Set(progress.map(p => p.bookId).filter(book => visible.has(book) && !allowed.has(book)));
@@ -138,7 +138,7 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     }
     // The snapshot and counts must describe the same sync, even if ABS
     // reports new activity when verifying a vote or a preference change.
-    const state = store.read(allowed, visible);
+    const state = resolveScoutVotes(books, store.read(allowed, visible), store.scout.votes());
     const now = Date.now();
     const { recommendations, ...shelf } = listenerShelf(db, state, books, config.embeddingModel, now);
     const slateId = store.recordSlate(recommendations, now);

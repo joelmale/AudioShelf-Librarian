@@ -50,7 +50,16 @@ Scout considers up to 40 records and returns up to 12 matches. It requires non-e
 
 The initial score starts at 1 and drops 0.025 per catalog position. A favorite author adds 0.25 and a favorite genre adds 0.20. A prior Scout like adds 0.20 for that work. The sign of the listener's net votes for an author or genre moves related results by up to 0.15 and 0.075 respectively. A finished or nearly finished book gives its author a single 0.04 boost only without author votes. A pause changes nothing here. Scout can therefore personalize a new account before the five-book shelf threshold. These provisional weights need human evaluation.
 
-Use the thumbs to influence the next search. **My Scout votes** lets you remove a like or restore a hidden title later. The sidecar stores each issued list's metadata, order and scores under the verified listener. Votes must reference that listener's issued list and provider ID. Unvoted lists expire on a later search after a day. Voted lists retain the alternatives for evaluation. A visible import stops the Scout work contributing separately. The library's own votes then apply. Transferring an external vote to a newly imported title and conversational search are future work.
+Use the thumbs to influence the next search. **My Scout votes** lets you remove a like or restore a hidden title later. The sidecar stores each issued list's metadata, order and scores under the verified listener. Votes must reference that listener's issued list and provider ID. Unvoted lists expire on a later search after a day. Voted lists retain the alternatives for evaluation. Conversational search remains future work.
+
+### When a Scout title joins your library
+
+On the next shelf refresh after the catalog import, Library shows **Liked in Scout** or **Hidden from picks in Scout** on a matching book. A like can count toward the five-book threshold once the library has an embedding. A hidden title stays available in Library and stays out of For you. The original vote date determines its age. Scout continues learning from the original author and genre even when ABS uses different labels.
+
+- The server compares normalized title and author among books visible to the signed-in listener. It skips missing authors, ambiguous editions and names where the key would drop non-Latin letters. Subtitles and series prefixes can prevent a match.
+- The vote remains in Scout. Removing it under **My Scout votes** also removes the inherited choice on the shelf. A vote or deliberate clear in Library takes priority over Scout. Saving a bookmark leaves the vote alone.
+- The server checks matches on every shelf or Scout ranking request. Losing access, a metadata correction or a second matching edition can remove the inherited choice. The original Scout vote stays private and can apply again if the match becomes unique.
+- The shelf uses the choice once, even for a completed book. The sidecar writes no rating to ABS and does not copy the vote into another account.
 
 ## Verification before rollout
 
