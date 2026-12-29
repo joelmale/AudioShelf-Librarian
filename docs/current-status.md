@@ -4,8 +4,12 @@
 
 [Listener profiles, feedback and Scout](AudioShelf-recommendation-review.md) are
 deployed on Dockhand at `810fa11`. The NAS library mapping is fixed and health
-checks pass. Next, run the [two-account checks](AudioShelf-recommendation-review.md#first-release-test)
-and prepare the ten-query offline baseline. Human ranking judgments are pending.
+checks pass. Next, run the [two-account checks](AudioShelf-recommendation-review.md#first-release-test).
+The [offline ranking evaluation framework](offline-ranking-evaluation.md), ten-query
+template, deterministic 47-book synthetic runner (`npm run eval:ranking:synthetic`),
+7-config comparison, and [human evaluation worksheet](ranking-human-evaluation-worksheet.md)
+are ready on `codex/offline-ranking-evaluation` (production ranking code and weights
+unchanged). Real-library snapshot evaluation and human ranking judgments remain pending.
 See the roadmap for remaining work on imported votes and natural-language search.
 
 ## Narrated collection intake — 2026-12-14
