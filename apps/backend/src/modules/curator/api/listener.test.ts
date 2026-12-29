@@ -26,7 +26,7 @@ async function setup() {
     db.upsertBookEmbedding({ bookId: id, cardHash: 'test', model: 'test',
       vector: new Float32Array(id === 'moon' ? [0, 1] : [1, 0]) });
   }
-  const flags = { missing: false, locked: false, fail: false, expired: false, empty: false, name: 'Alice', rotateTo: 'a' };
+  const flags = { sixth: false, extra: false, missing: false, locked: false, fail: false, expired: false, empty: false, name: 'Alice', rotateTo: 'a' };
   const tokens = (id: string, suffix = '') => Response.json({ user: {
     id, accessToken: 'access-' + id + suffix, refreshToken: 'refresh-' + id,
   } });
@@ -46,7 +46,8 @@ async function setup() {
     if (!a && auth !== 'Bearer access-b') throw new Error('Unexpected account');
     if (path === '/api/me') return Response.json({
       id: a ? 'a' : 'b', username: a ? flags.name : 'Bob', isActive: !flags.locked,
-      mediaProgress: flags.missing ? undefined : ids.slice(0, a ? 5 : 1).map(libraryItemId => ({
+      mediaProgress: flags.missing ? undefined : ids.slice(0, a ? (flags.sixth ? 6 : 5) : 1)
+        .concat(flags.extra ? ['one', 'unmirrored', 'restricted'] : []).map(libraryItemId => ({
         libraryItemId, progress: a ? 1 : 0.2, isFinished: a, lastUpdate: Date.now(),
       })),
     });
@@ -57,6 +58,7 @@ async function setup() {
       if (flags.fail) return new Response(null, { status: 500 });
       const page = Number(new URL(String(url)).searchParams.get('page'));
       const visible = a ? ids.slice(0, -1) : ids;
+      if (flags.extra) visible.push('unmirrored');
       return Response.json({ page, total: visible.length,
         results: visible.slice(page * 4, page * 4 + 4).map(id => ({ id })) });
     }
@@ -180,6 +182,66 @@ it('reranks the same candidates when the fifth positive activates taste', async 
   expect(order(before).sort()).toEqual(order(after).sort());
   expect(order(before).indexOf('moon')).toBeLessThan(order(before).indexOf('garden'));
   expect(order(after).indexOf('moon')).toBeGreaterThan(order(after).indexOf('garden'));
+});
+
+it('counts unique visible progress and eligible sources across sync and votes', async () => {
+  const { login, post, flags } = await setup();
+  flags.extra = true;
+  const a = await login('a');
+  expect(a.shelf.sync).toEqual({ matched: 5, unmatched: 1 });
+  expect(a.shelf.taste).toMatchObject({ liked: 0, fromListening: 5, positives: 5 });
+  const voted = await (await a.change({ type: 'vote', bookId: 'one', verdict: 'accepted' })).json();
+  expect(voted.taste).toMatchObject({ liked: 1, fromListening: 4, positives: 5 });
+  const synced = await (await post('sync', a.key, {}, a.shelf.binding)).json();
+  expect(synced.taste).toEqual(voted.taste);
+  expect(synced.sync).toEqual(a.shelf.sync);
+  expect(JSON.stringify(synced)).not.toMatch(/unmirrored|restricted/);
+  flags.empty = true;
+  const hidden = await (await post('sync', a.key, {}, a.shelf.binding)).json();
+  expect(hidden.sync).toEqual({ matched: 0, unmatched: 0 });
+  expect(hidden.taste).toMatchObject({ liked: 0, fromListening: 0 });
+});
+
+it('keeps profile and readiness on the same snapshot until the next sync', async () => {
+  const { login, post, flags } = await setup();
+  const a = await login('a');
+  flags.extra = true;
+  flags.sixth = true;
+  const saved = await (await a.change({ type: 'save', bookId: 'moon', saved: true })).json();
+  expect(saved.syncedAt).toBe(a.shelf.syncedAt);
+  expect(saved.taste.finished).toBe(5);
+  expect(saved.sync).toEqual({ matched: 5, unmatched: 0 });
+  const refreshed = await (await post('sync', a.key, {}, a.shelf.binding)).json();
+  expect(refreshed.taste.finished).toBe(6);
+  expect(refreshed.sync).toEqual({ matched: 6, unmatched: 1 });
+  flags.empty = true;
+  const hidden = await (await a.change({ type: 'preferences', preferences: refreshed.preferences })).json();
+  expect(hidden.sync).toEqual({ matched: 0, unmatched: 0 });
+});
+
+it('validates slate ownership, membership and current visibility on shows and votes', async () => {
+  const { login, post, flags, db } = await setup();
+  const a = await login('a');
+  const b = await login('b');
+  const slateId = a.shelf.slateId;
+  const vote = { type: 'vote', bookId: 'garden', verdict: 'accepted', slateId };
+  const show = (who: typeof a) => post('shown', who.key, { slateId }, who.shelf.binding);
+  expect((await show(b)).status).toBe(404);
+  expect((await b.change(vote)).status).toBe(404);
+  expect((await a.change({ ...vote, bookId: 'one' })).status).toBe(404);
+  expect((await a.change({ ...vote, rank: 1 })).status).toBe(400);
+  expect((await a.change({ type: 'save', bookId: 'garden', saved: true, slateId })).status).toBe(400);
+  expect((await post('shown', a.key, { slateId }, b.shelf.binding)).status).toBe(401);
+  expect((await show(a)).status).toBe(204);
+  expect((await show(a)).status).toBe(204);
+  expect(db.listener('https://abs.test', 'a').read(new Set(['garden', 'one'])).votes).toEqual([]);
+  const result = await (await a.change(vote)).json();
+  expect(result.slateId).not.toEqual(slateId);
+  expect(result.taste).toMatchObject({ liked: 1, fromListening: 5 });
+  flags.empty = true;
+  expect((await show(a)).status).toBe(404);
+  expect((await a.change({ ...vote, verdict: 'rejected' })).status).toBe(404);
+  expect(db.listener('https://abs.test', 'a').read(new Set(['garden'])).votes[0]?.verdict).toBe('accepted');
 });
 
 it('refreshes only for the original ABS identity', async () => {

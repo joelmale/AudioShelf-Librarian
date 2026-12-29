@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
 import type { ListeningProgress, ListeningSession, RecFeedback } from '../types.js';
@@ -14,6 +15,12 @@ CREATE TABLE IF NOT EXISTS listener_progress (
   listener INTEGER NOT NULL REFERENCES listener_profiles(id) ON DELETE CASCADE,
   book TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(listener, book)
 );
+-- Keep only ids of visible books missing at the last successful sync.
+-- This lets us omit revoked titles from counts without retaining their playback.
+CREATE TABLE IF NOT EXISTS listener_sync_gaps (
+  listener INTEGER NOT NULL REFERENCES listener_profiles(id) ON DELETE CASCADE,
+  book TEXT NOT NULL, PRIMARY KEY(listener, book)
+);
 CREATE TABLE IF NOT EXISTS listener_sessions (
   listener INTEGER NOT NULL REFERENCES listener_profiles(id) ON DELETE CASCADE,
   session TEXT NOT NULL, book TEXT NOT NULL, started INTEGER NOT NULL, duration INTEGER NOT NULL,
@@ -25,6 +32,17 @@ CREATE TABLE IF NOT EXISTS listener_choices (
   voted_at INTEGER, saved INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(listener, book)
 );
+-- A returned list becomes an impression only after the For you tab
+-- acknowledges it, or when a listener votes on that particular pick.
+CREATE TABLE IF NOT EXISTS listener_picks (
+  listener INTEGER NOT NULL REFERENCES listener_profiles(id) ON DELETE CASCADE,
+  slate TEXT NOT NULL, book TEXT NOT NULL, rank INTEGER NOT NULL, score REAL NOT NULL,
+  created_at INTEGER NOT NULL, shown_at INTEGER, voted_at INTEGER,
+  verdict TEXT CHECK(verdict IN ('accepted','rejected')),
+  PRIMARY KEY(listener, slate, book), UNIQUE(listener, slate, rank)
+);
+CREATE INDEX IF NOT EXISTS listener_picks_pending
+  ON listener_picks(listener, created_at) WHERE shown_at IS NULL;
 `;
 
 const terms = z.array(z.string().trim().min(1).max(100)).max(30);
@@ -35,7 +53,7 @@ export type Preferences = z.infer<typeof preferencesSchema>;
 export const changeSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('preferences'), preferences: preferencesSchema }).strict(),
   z.object({ type: z.literal('vote'), bookId: z.string().min(1).max(512),
-    verdict: z.enum(['accepted', 'rejected']).nullable() }).strict(),
+    verdict: z.enum(['accepted', 'rejected']).nullable(), slateId: z.string().uuid().optional() }).strict(),
   z.object({ type: z.literal('save'), bookId: z.string().min(1).max(512), saved: z.boolean() }).strict(),
 ]);
 export type Change = z.infer<typeof changeSchema>;
@@ -51,9 +69,12 @@ export class ListenerStore {
       .get(server, user) as { id: number }).id;
   }
 
-  sync(progress: ListeningProgress[], sessions: ListeningSession[], now: number) {
+  sync(progress: ListeningProgress[], sessions: ListeningSession[], now: number, gaps: Set<string> = new Set()) {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM listener_progress WHERE listener=?').run(this.id);
+      this.db.prepare('DELETE FROM listener_sync_gaps WHERE listener=?').run(this.id);
+      const gap = this.db.prepare('INSERT INTO listener_sync_gaps VALUES(?,?)');
+      for (const id of gaps) gap.run(this.id, id);
       const put = this.db.prepare('INSERT OR REPLACE INTO listener_progress VALUES(?,?,?)');
       for (const row of progress) put.run(this.id, row.bookId, JSON.stringify(row));
       const insert = this.db.prepare('INSERT INTO listener_sessions VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING');
@@ -62,7 +83,30 @@ export class ListenerStore {
     })();
   }
 
-  change(change: Change, now: number) {
+  recordSlate(picks: readonly { id: string; score: number }[], now: number): string {
+    const slate = randomUUID();
+    this.db.transaction(() => {
+      // Keep every shown list for evaluation. Discard unviewed background
+      // results after a day, longer than the maximum session lifetime.
+      this.db.prepare('DELETE FROM listener_picks WHERE listener=? AND shown_at IS NULL AND created_at<?')
+        .run(this.id, now - 86_400_000);
+      const put = this.db.prepare(`INSERT INTO listener_picks(listener,slate,book,rank,score,created_at)
+        VALUES(?,?,?,?,?,?)`);
+      picks.forEach((pick, rank) => put.run(this.id, slate, pick.id, rank, pick.score, now));
+    })();
+    return slate;
+  }
+
+  markShown(slate: string, allowed: Set<string>, now: number): boolean {
+    const picks = this.db.prepare('SELECT book FROM listener_picks WHERE listener=? AND slate=?')
+      .all(this.id, slate) as { book: string }[];
+    if (!picks.length || picks.some(p => !allowed.has(p.book))) return false;
+    this.db.prepare('UPDATE listener_picks SET shown_at=COALESCE(shown_at,?) WHERE listener=? AND slate=?')
+      .run(now, this.id, slate);
+    return true;
+  }
+
+  change(change: Change, now: number): boolean {
     if (change.type === 'preferences') {
       this.db.prepare('UPDATE listener_profiles SET preferences=? WHERE id=?')
         .run(JSON.stringify(change.preferences), this.id);
@@ -71,21 +115,41 @@ export class ListenerStore {
         ON CONFLICT(listener,book) DO UPDATE SET saved=excluded.saved`)
         .run(this.id, change.bookId, Number(change.saved));
     } else {
-      this.db.prepare(`INSERT INTO listener_choices(listener,book,verdict,voted_at) VALUES(?,?,?,?)
-        ON CONFLICT(listener,book) DO UPDATE SET verdict=excluded.verdict,voted_at=excluded.voted_at`)
-        .run(this.id, change.bookId, change.verdict, now);
+      return this.db.transaction(() => {
+        if (change.slateId) {
+          const updated = this.db.prepare(`UPDATE listener_picks
+            SET shown_at=COALESCE(shown_at,?), verdict=?, voted_at=?
+            WHERE listener=? AND slate=? AND book=?`)
+            .run(now, change.verdict, now, this.id, change.slateId, change.bookId);
+          if (!updated.changes) return false;
+          // A real pick confirms the displayed list even if its independent
+          // acknowledgment failed. Keep the alternatives and original ranks.
+          this.db.prepare('UPDATE listener_picks SET shown_at=? WHERE listener=? AND slate=? AND shown_at IS NULL')
+            .run(now, this.id, change.slateId);
+        }
+        this.db.prepare(`INSERT INTO listener_choices(listener,book,verdict,voted_at) VALUES(?,?,?,?)
+          ON CONFLICT(listener,book) DO UPDATE SET verdict=excluded.verdict,voted_at=excluded.voted_at`)
+          .run(this.id, change.bookId, change.verdict, now);
+        return true;
+      })();
     }
+    return true;
   }
 
-  read(allowed: Set<string>) {
+  read(allowed: Set<string>, visible = allowed) {
     const row = this.db.prepare('SELECT preferences,synced_at FROM listener_profiles WHERE id=?')
       .get(this.id) as { preferences: string; synced_at: number | null };
     const preferences = preferencesSchema.parse({
       genres: [], authors: [], avoid: [], hideFinished: true, ...JSON.parse(row.preferences),
     });
-    const progress = (this.db.prepare('SELECT book,snapshot FROM listener_progress WHERE listener=?')
-      .all(this.id) as { book: string; snapshot: string }[])
-      .filter(p => allowed.has(p.book)).map(p => JSON.parse(p.snapshot) as ListeningProgress);
+    const snapshots = this.db.prepare('SELECT book,snapshot FROM listener_progress WHERE listener=?')
+      .all(this.id) as { book: string; snapshot: string }[];
+    const progress = snapshots.filter(p => allowed.has(p.book)).map(p => JSON.parse(p.snapshot) as ListeningProgress);
+    const gaps = this.db.prepare('SELECT book FROM listener_sync_gaps WHERE listener=?')
+      .all(this.id) as { book: string }[];
+    const unmatched = gaps.filter(g => visible.has(g.book)).length
+      + snapshots.filter(p => visible.has(p.book) && !allowed.has(p.book)).length;
+    const sync = { matched: progress.length, unmatched };
     const choices = this.db.prepare('SELECT * FROM listener_choices WHERE listener=?')
       .all(this.id) as { book: string; verdict: 'accepted' | 'rejected' | null; voted_at: number; saved: number }[];
     const votes: RecFeedback[] = [];
@@ -96,6 +160,6 @@ export class ListenerStore {
       if (c.verdict) votes.push({ id: votes.length, bookId: c.book, verdict: c.verdict, createdAt: c.voted_at,
         source: 'explicit', externalKey: null, queryText: '', weight: 1 });
     }
-    return { preferences, progress, votes, saved, syncedAt: row.synced_at };
+    return { preferences, progress, votes, saved, sync, syncedAt: row.synced_at };
   }
 }

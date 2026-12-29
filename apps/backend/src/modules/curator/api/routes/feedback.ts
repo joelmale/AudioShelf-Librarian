@@ -156,7 +156,7 @@ export function createFeedbackRouter(services: ApiServices): Router {
           })),
         })),
         positiveCount: profile.positiveIds.length,
-        negativeCount: profile.negativeIds.length,
+        negativeCount: profile.negatives.length,
       });
     })
   );

@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import { EmbeddingStore } from '../retrieval/embeddings.js';
 import type { ListeningProgress, RecFeedback } from '../types.js';
-import { buildTasteProfile, MIN_PROFILE_BOOKS, tasteScoreFor } from './tasteProfile.js';
+import { applyImplicitFeedback } from './listeningSignals.js';
+import { buildTasteProfile, listenerTaste, MIN_PROFILE_BOOKS, tasteScoreFor } from './tasteProfile.js';
 
 const NOW = 1_700_000_000_000;
 const DAY = 86_400_000;
@@ -165,6 +166,67 @@ describe('buildTasteProfile', () => {
     const second = build()!;
     expect(first.modes.map((m) => [...m.memberIds].sort()))
       .toEqual(second.modes.map((m) => [...m.memberIds].sort()));
+  });
+});
+
+
+describe('listener signal strength', () => {
+  const positives = ['a', 'b', 'c', 'd', 'e'];
+  const embeddings = store([...positives, 'match', 'paused'].map(id => [id, SCIFI]));
+  const history = positives.map(id => feedback(id, 'finished'));
+  const direct = positives.map(id => feedback(id, 'accepted', { source: 'explicit' }));
+  const build = (rows: RecFeedback[], progress: ListeningProgress[] = []) =>
+    listenerTaste({ store: embeddings, feedback: rows, progress, now: NOW });
+  const delta = (rows: RecFeedback[]) => 0.5 * (build(rows).scoreFor('match')! - 0.5);
+
+  it('caps finishes at a quarter of a like and preserves recency after clustering', () => {
+    expect(delta(direct)).toBeCloseTo(0.2);
+    expect(delta(history)).toBeCloseTo(0.05);
+    expect(delta(history.map(f => ({ ...f, createdAt: NOW - 180 * DAY })))).toBeCloseTo(0.025);
+    expect(delta(history.map(f => ({ ...f, weight: 0.9 })))).toBeCloseTo(0.045);
+    expect(build([], positives.map(finished)).scoreFor('match')).toBeCloseTo(0.6);
+    expect(build(history).scoreFor('missing')).toBeNull();
+    expect(build(history.slice(0, 4)).scoreFor('match')).toBeNull();
+  });
+
+  it('keeps explicit votes authoritative and counts each embedded book once', () => {
+    const reject = feedback('a', 'rejected', { source: 'explicit' });
+    const like = feedback('b', 'accepted', { source: 'explicit' });
+    const profile = build([...history, like, reject, feedback('missing', 'finished')], positives.map(finished));
+    expect(profile.summary).toMatchObject({ available: false, positives: 4, liked: 1, fromListening: 3 });
+    expect(build([...history, like]).summary).toMatchObject({ positives: 5, liked: 1, fromListening: 4 });
+  });
+
+  it('grades pauses at 60 days and removes the penalty on resumption', () => {
+    const impact = (fraction: number, days: number) => {
+      const rows = [...direct];
+      const progress = { ...finished('paused'), progress: fraction, isFinished: false,
+        finishedAt: null, lastPlayedAt: NOW - days * DAY };
+      applyImplicitFeedback([progress], NOW, row => rows.push(feedback('paused', row.verdict, row)));
+      return delta(rows) - delta(direct);
+    };
+    expect(impact(0.08, 59)).toBeCloseTo(0);
+    expect(impact(0.08, 60)).toBeLessThan(0);
+    expect(impact(0.08, 60)).toBeGreaterThanOrEqual(-0.025);
+    expect(impact(0.8, 60)).toBeGreaterThan(impact(0.08, 60));
+    expect(impact(0.08, 240)).toBeCloseTo(impact(0.08, 60) / 2);
+    expect(impact(0.08, 0)).toBeCloseTo(0);
+    expect(impact(0.9, 0)).toBeCloseTo(0.045);
+    const dislike = feedback('paused', 'rejected', { source: 'explicit' });
+    expect(delta([...direct, dislike]) - delta(direct)).toBeCloseTo(-0.2);
+  });
+
+  it('keeps weight and age in the shared ranker penalty too', () => {
+    const score = (weight: number, age: number) => {
+      const profile = buildTasteProfile({
+        feedback: [...direct, feedback('paused', 'abandoned', { weight, createdAt: NOW - age * DAY })],
+        progress: [], store: embeddings, now: NOW,
+      })!;
+      return tasteScoreFor(profile, embeddings, 'match');
+    };
+    expect(score(1, 0)).toBeCloseTo(0.5);
+    expect(score(0.2, 0)).toBeCloseTo(0.9);
+    expect(score(0.2, 180)).toBeCloseTo(0.95);
   });
 });
 

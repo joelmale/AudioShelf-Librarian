@@ -62,9 +62,8 @@ export interface TasteProfile {
   modes: TasteMode[];
   /** Book ids that fed the centroids, with their recency-decayed weights. */
   positiveIds: string[];
-  /** Vectors of rejected / early-abandoned books. */
-  negatives: Float32Array[];
-  negativeIds: string[];
+  /** Retain the graded penalty and its decay through the scoring step. */
+  negatives: WeightedVector[];
 }
 
 interface WeightedVector {
@@ -202,8 +201,17 @@ export interface BuildTasteProfileInput {
  * embedding backfill in §10.M gates this phase.
  */
 export function buildTasteProfile(input: BuildTasteProfileInput): TasteProfile | null {
+  const { positives, negatives } = collectSignals(input);
+  if (positives.length < MIN_PROFILE_BOOKS) return null;
+
+  const modes = kMeans(positives, modeCountFor(positives.length))
+    .filter(mode => mode.memberIds.length >= MIN_MODE_MEMBERS);
+  if (modes.length === 0) return null;
+  return { modes, positiveIds: positives.map(p => p.bookId), negatives };
+}
+
+function collectSignals(input: BuildTasteProfileInput) {
   const { store, now } = input;
-  if (store.size === 0) return null;
 
   const positives: WeightedVector[] = [];
   const negatives: WeightedVector[] = [];
@@ -234,17 +242,65 @@ export function buildTasteProfile(input: BuildTasteProfileInput): TasteProfile |
     if (weight > 0) positives.push({ bookId: row.bookId, vector, weight });
   }
 
-  if (positives.length < MIN_PROFILE_BOOKS) return null;
+  return { positives, negatives };
+}
 
-  const modes = kMeans(positives, modeCountFor(positives.length))
-    .filter((mode) => mode.memberIds.length >= MIN_MODE_MEMBERS);
-  if (modes.length === 0) return null;
+function strongestNegative(vector: Float32Array, negatives: readonly WeightedVector[]) {
+  let worst = 0;
+  for (const n of negatives) worst = Math.max(worst, n.weight * cosineSimilarity(vector, n.vector));
+  return worst;
+}
 
+// Cluster the two sources separately. Scaling history vectors before
+// normalizing a centroid alone would leave a history-only cluster at full
+// strength. Use mean confidence after normalization to preserve recency.
+function listenerModes(entries: WeightedVector[]) {
+  if (!entries.length) return [];
+  const weights = new Map(entries.map(e => [e.bookId, e.weight]));
+  return kMeans(entries, modeCountFor(entries.length))
+    .filter(mode => mode.memberIds.length > 0)
+    .map(({ centroid, memberIds }) => ({
+      centroid, strength: memberIds.reduce((sum, id) => sum + weights.get(id)!, 0) / memberIds.length,
+    }));
+}
+
+function strongestMatch(vector: Float32Array, modes: ReturnType<typeof listenerModes>) {
+  let best = 0;
+  for (const m of modes) best = Math.max(best, m.strength * cosineSimilarity(vector, m.centroid));
+  return best;
+}
+
+/** One vote per book from ListenerStore, plus signals derived from the latest
+ * snapshot. Keep the five-book gate across both sources. An explicit vote
+ * replaces any inferred verdict on that book, even after another sync. */
+export function listenerTaste(input: BuildTasteProfileInput) {
+  const votes = input.feedback.filter(f => f.source === 'explicit');
+  const voted = new Set(votes.map(v => v.bookId));
+  const { positives, negatives } = collectSignals({
+    ...input, feedback: [...votes, ...input.feedback.filter(f => !voted.has(f.bookId))],
+  });
+  const liked = positives.filter(p => voted.has(p.bookId));
+  const played = positives.filter(p => !voted.has(p.bookId));
+  const disliked = negatives.filter(n => voted.has(n.bookId));
+  const paused = negatives.filter(n => !voted.has(n.bookId));
+  const available = positives.length >= MIN_PROFILE_BOOKS;
+  const direct = available ? listenerModes(liked) : [];
+  const inferred = available ? listenerModes(played) : [];
   return {
-    modes,
-    positiveIds: positives.map((p) => p.bookId),
-    negatives: negatives.map((n) => n.vector),
-    negativeIds: negatives.map((n) => n.bookId),
+    summary: {
+      available, positives: positives.length, minimum: MIN_PROFILE_BOOKS,
+      liked: liked.length, fromListening: played.length, modes: direct.length + inferred.length,
+    },
+    scoreFor(bookId: string) {
+      const vector = input.store.vectorFor(bookId);
+      if (!available || !vector) return null;
+      // The shelf multiplies this prior by 0.5. Relative to a neutral match
+      // direct votes move a pick by up to ±0.20, finishes by +0.05 and
+      // pauses by at most -0.025. No number of plays can exceed those bounds.
+      const explicit = strongestMatch(vector, direct) - strongestNegative(vector, disliked);
+      const listening = strongestMatch(vector, inferred) - 0.5 * strongestNegative(vector, paused);
+      return Math.min(1, Math.max(0, 0.5 + 0.4 * explicit + 0.1 * listening));
+    },
   };
 }
 
@@ -264,10 +320,7 @@ export function tasteScoreFor(profile: TasteProfile, store: EmbeddingStore, book
   let best = -Infinity;
   for (const mode of profile.modes) best = Math.max(best, cosineSimilarity(vector, mode.centroid));
 
-  let worst = -Infinity;
-  for (const negative of profile.negatives) worst = Math.max(worst, cosineSimilarity(vector, negative));
-
-  const penalty = worst === -Infinity ? 0 : NEGATIVE_PENALTY_WEIGHT * Math.max(0, worst);
+  const penalty = NEGATIVE_PENALTY_WEIGHT * strongestNegative(vector, profile.negatives);
   const score = Math.max(0, best) - penalty;
   return Math.min(1, Math.max(0, score));
 }

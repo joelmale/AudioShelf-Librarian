@@ -9,7 +9,12 @@ type Book = {
 };
 type Shelf = {
   binding: string; username: string; preferences: Preferences; syncedAt: number;
-  taste: { available: boolean; minimum: number; positives: number; modes: number; finished: number };
+  sync: { matched: number; unmatched: number };
+  taste: {
+    available: boolean; minimum: number; positives: number; modes: number; finished: number;
+    liked: number; fromListening: number;
+  };
+  slateId: string;
   books: Book[]; recommendations: { id: string; reason: string }[];
 };
 
@@ -39,11 +44,37 @@ function PreferencesForm({ initial, save }: { initial: Preferences; save: (p: Pr
   </form>;
 }
 
-function Collection({ shelf, change }: { shelf: Shelf; change: (value: object) => void }) {
+function ProfileDetails({ shelf }: { shelf: Shelf }) {
+  return <details className="ls-profile">
+    <summary>How your picks are built</summary>
+    <p>Your votes and preferences carry more weight than listening history. Each book counts once.</p>
+    <dl>
+      <dt>Liked books shaping your profile</dt><dd>{shelf.taste.liked}</dd>
+      <dt>Books counted from listening</dt><dd>{shelf.taste.fromListening}</dd>
+      <dt>Books with progress matched to this library</dt><dd>{shelf.sync.matched}</dd>
+      <dt>Books with progress missing from this library</dt><dd>{shelf.sync.unmatched}</dd>
+    </dl>
+    {shelf.sync.unmatched > 0 && <p>Missing books can contribute once they appear in this library.</p>}
+  </details>;
+}
+
+function Collection({ shelf, change, shown }: {
+  shelf: Shelf; change: (value: object) => void; shown: (slateId: string, binding: string) => void;
+}) {
   const [tab, setTab] = useState('For you');
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(24);
   const picks = tab === 'For you';
+  const { binding, slateId, recommendations } = shelf;
+  useEffect(() => {
+    if (!picks || !recommendations.length) return;
+    const report = () => {
+      if (document.visibilityState === 'visible') shown(slateId, binding);
+    };
+    report();
+    document.addEventListener('visibilitychange', report);
+    return () => document.removeEventListener('visibilitychange', report);
+  }, [picks, recommendations.length, slateId, binding, shown]);
   const byId = new Map(shelf.books.map(b => [b.id, b]));
   const list = picks ? shelf.recommendations.map(r => ({ book: byId.get(r.id)!, reason: r.reason }))
     : shelf.books.filter(b => (tab !== 'Saved' || b.saved) &&
@@ -68,7 +99,8 @@ function Collection({ shelf, change }: { shelf: Shelf; change: (value: object) =
             const active = book.verdict === verdict;
             const label = verdict === 'accepted' ? 'More like this' : 'Less like this';
             return <button key={verdict} title={label} aria-label={label + ' — ' + book.title} aria-pressed={active}
-              onClick={() => change({ type: 'vote', bookId: book.id, verdict: active ? null : verdict })}>
+              onClick={() => change({ type: 'vote', bookId: book.id, verdict: active ? null : verdict,
+                ...(picks ? { slateId } : {}) })}>
               {verdict === 'accepted' ? <ThumbsUp /> : <ThumbsDown />}</button>;
           })}
           <button title={book.saved ? 'Remove bookmark' : 'Save'} aria-label={'Save — ' + book.title}
@@ -90,11 +122,37 @@ export default function ListenerApp() {
   const generation = useRef(0);
   const channel = useRef<BroadcastChannel | null>(null);
   const started = useRef(false);
+  const lastShown = useRef<Pick<Shelf, 'binding' | 'slateId'> | null>(null);
 
-  function clear() {
+  // Invalidate a pending report before React paints a replacement shelf,
+  // even when the replacement arrives while the Library tab is open.
+  const replaceShelf = useCallback((next: Shelf | null) => {
+    if (!next || lastShown.current?.binding !== next.binding || lastShown.current.slateId !== next.slateId) {
+      lastShown.current = null;
+    }
+    setShelf(next);
+  }, []);
+
+  // Returning from Preferences must not count a list twice. Ignore transient
+  // failures, but remove private data on an explicit denial for this list.
+  const shown = useCallback((slateId: string, binding: string) => {
+    if (lastShown.current?.slateId === slateId && lastShown.current.binding === binding) return;
+    const report = { slateId, binding };
+    lastShown.current = report;
+    void post('shown', { slateId }, binding).then(response => {
+      if (lastShown.current !== report || ![401, 403, 404].includes(response.status)) return;
+      // A newer sync can still succeed. Leave its generation and busy state intact.
+      replaceShelf(null);
+      setEditing(false);
+      setUnconfirmed(response.status !== 401);
+      setError(response.status === 401 ? 'Please sign in again.' : 'Your library access changed. Please try again.');
+    }).catch(() => undefined);
+  }, [replaceShelf]);
+
+  const clear = useCallback(() => {
     generation.current++;
-    setUnconfirmed(false); setShelf(null); setEditing(false); setBusy(false); setError('');
-  }
+    setUnconfirmed(false); replaceShelf(null); setEditing(false); setBusy(false); setError('');
+  }, [replaceShelf]);
 
   const send = useCallback(async (action: string, body: object = {}, binding?: string) => {
     const seq = ++generation.current;
@@ -125,19 +183,19 @@ export default function ListenerApp() {
       }
       const next = await res.json() as Shelf;
       if (seq !== generation.current) return;
-      setUnconfirmed(false); setShelf(next);
+      setUnconfirmed(false); replaceShelf(next); setError('');
       if (action === 'change') setEditing(false);
     } catch {
       if (seq !== generation.current) return;
       // The cookie may have been issued before an interrupted /open. Hide
       // any stale private results but always offer a way to revoke it.
-      setUnconfirmed(true); setShelf(null); setEditing(false);
+      setUnconfirmed(true); replaceShelf(null); setEditing(false);
       setError(action === 'logout' ? 'Sign out failed. Reconnect and try again.'
         : 'Could not reach your Audiobookshelf library. Please try again.');
     } finally {
       if (seq === generation.current) setBusy(false);
     }
-  }, []);
+  }, [clear, replaceShelf]);
 
   useEffect(() => {
     if (!started.current) { started.current = true; void send('open'); }
@@ -147,7 +205,7 @@ export default function ListenerApp() {
     const restore = (event: PageTransitionEvent) => { if (event.persisted) clear(); };
     window.addEventListener('pageshow', restore);
     return () => { events?.close(); window.removeEventListener('pageshow', restore); };
-  }, [send]);
+  }, [clear, send]);
 
   return <main className="ls-app" aria-busy={busy}>
     <header><strong><Headphones />AudioShelf</strong>
@@ -172,8 +230,9 @@ export default function ListenerApp() {
         <div><h1>{shelf.username}’s shelf</h1>
           <p>{shelf.taste.available ? 'Taste profile active · ' + shelf.taste.positives + ' books shaping your picks'
             : 'Taste profile · ' + shelf.taste.positives + ' of ' + shelf.taste.minimum + ' books'}</p>
-          {!shelf.taste.available && <p>Choose favorites in Preferences or like books in Library. Finished and liked books with embeddings build your profile.</p>}
+          {!shelf.taste.available && <p>Choose favorites in Preferences or like books in Library. Finished and liked books count once AudioShelf can match them to similar titles.</p>}
           <small>{shelf.books.length} books · {shelf.taste.finished} finished · Synced {new Date(shelf.syncedAt).toLocaleString()}</small>
+          <ProfileDetails shelf={shelf} />
         </div>
         <div className="ls-tools">
           <button onClick={() => send('sync', {}, shelf.binding)}><RefreshCw />Sync</button>
@@ -181,7 +240,7 @@ export default function ListenerApp() {
         </div>
       </section>
       {editing ? <PreferencesForm initial={shelf.preferences} save={preferences => send('change', { type: 'preferences', preferences }, shelf.binding)} />
-        : <Collection shelf={shelf} change={value => send('change', value, shelf.binding)} />}
+        : <Collection shelf={shelf} shown={shown} change={value => send('change', value, shelf.binding)} />}
     </fieldset>}
   </main>;
 }

@@ -23,6 +23,10 @@
 .ls-app nav { margin-bottom: 18px; gap: 6px; }
 .ls-intro { padding: 32px 0; }
 .ls-intro > div:first-child { max-width: 580px; }
+.ls-profile { margin-top: 10px; font-size: 14px; }
+.ls-profile summary { width: fit-content; cursor: pointer; color: #135c56; font-weight: 600; padding: 5px 0; }
+.ls-profile dl { display: grid; grid-template-columns: 1fr auto; gap: 8px 14px; margin: 12px 0; }
+.ls-profile dd { margin: 0; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 .ls-panel { border: 1px solid #dce2db; background: #fffefa; border-radius: 18px; padding: 22px; overflow-wrap: anywhere; }
 .ls-form { max-width: 570px; display: grid; gap: 16px; }
 .ls-login { max-width: 400px; margin: 9vh auto; padding: clamp(20px,4vw,40px); box-shadow: 0 16px 50px #19474410; }

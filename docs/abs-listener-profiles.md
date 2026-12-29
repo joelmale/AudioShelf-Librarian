@@ -22,9 +22,29 @@ SQLite keeps separate profile, progress, session and choice records keyed by the
 
 Favorite authors and genres boost exact case-insensitive matches. Avoided genres, rejected books and optionally completed books stay out of picks. Each listener can change or clear a vote in Library. Bookmarks are independent of votes. The existing multi-cluster taste engine uses explicit votes and progress-derived signals. Five distinct positive embedded titles are needed. Without a profile the portal uses the declared preferences and recent additions.
 
+## How listener feedback affects picks
+
+Open **How your picks are built** to see the number of eligible titles from explicit likes and from listening. The five-title minimum is shared across both sources. Each book counts once. A vote takes precedence over the progress snapshot, and clearing it lets progress count again. The sync counts refer to distinct currently visible ABS books in the last successful snapshot. For books that were missing from the catalog, the sidecar keeps only their IDs to filter those counts when permissions change.
+
+The following are provisional limits for the listener shelf, measured from a neutral taste contribution of 0.25 on a one-point scale when the profile is active. They describe score contributions, not probabilities or guarantees of a particular rank.
+
+| Evidence | Maximum score effect |
+| --- | ---: |
+| Favorite author | +0.25 |
+| Favorite genre | +0.25 |
+| Similarity to explicit likes or dislikes | +0.20 or −0.20 |
+| Similarity to finished or nearly finished books | +0.05 |
+| Similarity to a book left idle for at least 60 days | −0.025 before decay |
+
+The two sources are clustered separately. Recency has a 180-day half-life. Idle signals are weaker for later pauses and vanish on resumed playback after sync. A book at least 90% complete counts as a positive. Pausing alone never excludes a book. The Hide finished choice uses the ABS completion flag. A direct rejection excludes that title from picks independently of similarity scoring.
+
+The listener service stores each issued list under a random ID with an ordered set of titles, zero-based ranks and scores. A visible For you tab acknowledges the list once. If that request fails, a vote confirms the comparison set in the same transaction as the vote. Unseen rows expire on the next list creation for that listener after a day. Displayed rows remain for evaluation. A list acknowledgment indicates a rendered list, not which individual cards the listener read. Library and Saved votes affect taste without crediting a list. A bookmark alone never trains taste.
+
 ## Verification before rollout
 
 - Use two test ABS accounts with different permissions. Finish a book in one, stop at 20% in the other and sync twice. Check independent progress and opposite votes. Confirm a bookmark and genre preference survive sign-out only for their owner.
 - Verify a restricted title never appears in the other account's library or recommendations. Revoke access, retry a bookmark, disable the account and check sign-out and a second tab. Confirm operator routes, socket events and MCP remain inaccessible to listeners.
-- Compare picks before and after the fifth positive embedded book. Check that a missing upstream progress array preserves the previous snapshot. Confirm the operator can continue catalog sync.
+- Compare the same pool before and after the fifth positive embedded book. Confirm a favorite genre still wins over a listening-only match. Resume a paused title, sync and verify the inferred penalty disappears. Check that the profile and sync counts stay aligned when voting before another sync.
+- Use separate accounts to test the same title at different list positions. Verify a missing display acknowledgment does not lose the alternatives to a vote, and cross-account IDs cannot attach a vote.
+- Check that a missing upstream progress array preserves the previous snapshot. Confirm the operator can continue catalog sync.
 - Pending work includes live validation, scheduled offline sync with separate consent, per-listener Desk conversations, Scout external suggestions, and long-term ranking evaluation. The portal currently works on mirrored library titles only. It reads the latest session page and uses the verified progress snapshot for taste. It requests visible library IDs on each shelf action. Measure latency on larger libraries before introducing any permission cache.

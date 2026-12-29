@@ -2,12 +2,13 @@
 
 ## Branch status and handoff
 
-Start from `origin/codex/abs-listener-profiles` in a separate worktree or branch. The [listener implementation](https://github.com/joelmale/AudioShelf-Librarian/commit/effc3332992240f379c9f0f02b1313d139e3ea08) builds on `main` at `6ffd4ec`. See [setup and rollout checks](abs-listener-profiles.md).
+The initial listener portal shipped on `main` at [5009dec](https://github.com/joelmale/AudioShelf-Librarian/commit/5009dec53b16c9d50d6a02235f1eff13ea0799e9). The follow-up branch `codex/listener-feedback` adds the listener feedback changes below. Start independent offline evaluation work from `origin/main` in a separate worktree. See [setup and rollout checks](abs-listener-profiles.md).
 
 | Work | Status |
 | --- | --- |
 | ABS username and password sign-in, private profiles, bookmarks, preferences, progress, votes and personal library picks | Implemented behind `ABS_LISTENER_ENABLED`, off by default. Tested with simulated ABS accounts. |
-| Live validation with two ABS accounts and operator access checks | Pending. This branch has not been deployed. |
+| Live validation with two ABS accounts and operator access checks | Sign-in page and anonymous denials verified for the original portal. Two real accounts and authenticated operator access still need validation. |
+| Listener feedback and readiness | Implemented on `codex/listener-feedback`. Progress counts, modest listening influence and attribution to the displayed list are covered by synthetic tests. No live rollout of these changes yet. |
 | Offline recommendation evaluation | **Ready for a second agent now.** See the task below. |
 | Per-listener Desk conversations, Scout discovery and scheduled history sync | Planned. The current listener portal recommends mirrored library titles only. |
 
@@ -88,6 +89,8 @@ The live taste endpoint returned “Not enough listening or feedback signal yet�
 
 ### 1. Establish a baseline and expose listener readiness
 
+**Listener progress** — The portal now shows liked books and listening-derived positives separately, plus counts of visible progress matched and missing at the last successful sync. Only one contribution per book counts toward the five-book threshold. Preview before import, opt-in scheduled refresh and real-library evaluation remain open.
+
 - Use a consistent, private, read-only snapshot. Turn the [ten proposed queries](https://github.com/joelmale/AudioShelf-Librarian/blob/6ffd4ec/docs/phase-4-retrieval-query-proposal.md) into an executable local fixture with matching book IDs, embedding model and query vectors. The [checked-in fixture](https://github.com/joelmale/AudioShelf-Librarian/blob/6ffd4ec/scripts/fixtures/retrieval-acceptance-queries.v1.json) has six empty cases. The status notes record one historical live pass.
 - Display the connected listener, last successful sync, matched and unmatched books, eligible positives and profile status. Preview counts before importing. Use the existing ABS API integration. Keep profile and preference data in the sidecar.
 - Scope history, votes, impressions, saved choices and conversations by server and listener before supporting multiple accounts. Avoid assigning old records to a listener without verifying ownership.
@@ -96,6 +99,8 @@ The live taste endpoint returned “Not enough listening or feedback signal yet�
 **Done when** a test listener with five eligible positive books gets a profile, a listener with insufficient history gets a clear explanation, and repeating a sync cannot duplicate feedback or leak history across listeners.
 
 ### 2. Make feedback affect the next list
+
+**Listener progress** — For owned titles on the listener shelf, the server stores the issued rank and score and validates the list and book when a vote arrives. [The scoring notes](abs-listener-profiles.md#how-listener-feedback-affects-picks) describe the provisional bounds. The operator's external Scout flow still needs separate candidate identity, verified metadata, imported-title reconciliation and rank attribution.
 
 - Return a server-issued candidate identity and list ID with each result. Use them on feedback and validate the association. Prefer stable provider IDs with edition mapping and use normalized title and author only as a fallback.
 - Immediately suppress a rejected title on ordinary repeat searches. Use verified metadata for soft similarity adjustments when available. Reconcile a later import to the same preference without double-counting. Preserve negative weights and remove inferred abandonment when playback resumes.

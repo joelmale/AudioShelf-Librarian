@@ -1,5 +1,14 @@
 # Current agent checkpoint
 
+## Listener feedback
+
+`codex/listener-feedback` extends the listener portal with a profile breakdown,
+separate weights for playback and votes, and attribution to the displayed list.
+See [scoring and verification](abs-listener-profiles.md#how-listener-feedback-affects-picks).
+Next, compare picks with two test accounts and the same candidate pool. Keep live
+validation separate from the offline query evaluation. The existing deployment's
+library write check still needs investigation before rollout.
+
 ## ABS listener profiles
 
 The [opt-in listener portal](abs-listener-profiles.md) covers local ABS sign-in,
