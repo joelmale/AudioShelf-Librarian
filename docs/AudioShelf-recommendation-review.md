@@ -1,17 +1,19 @@
 # AudioShelf Librarian recommendation engine
 
-## Branch status and handoff
+## Progress and handoff — 2026-12-29
 
-The initial listener portal shipped on `main` at [5009dec](https://github.com/joelmale/AudioShelf-Librarian/commit/5009dec53b16c9d50d6a02235f1eff13ea0799e9). The follow-up branch `codex/listener-feedback` adds the listener feedback changes below. Start independent offline evaluation work from `origin/main` in a separate worktree. See [setup and rollout checks](abs-listener-profiles.md).
+**The listener portal, personal library picks and Scout are live on Dockhand.** The first milestone still needs a test with two real Audiobookshelf (ABS) accounts. We have verified the deployment and tested account isolation with simulated users. We still need human judgments to decide whether personalization improves the results.
 
-| Work | Status |
-| --- | --- |
-| ABS username and password sign-in, private profiles, bookmarks, preferences, progress, votes and personal library picks | Implemented behind `ABS_LISTENER_ENABLED`, off by default. Tested with simulated ABS accounts. |
-| Live validation with two ABS accounts and operator access checks | Sign-in page and anonymous denials verified for the original portal. Two real accounts and authenticated operator access still need validation. |
-| Listener feedback and readiness | Implemented on `codex/listener-feedback`. Progress counts, modest listening influence and attribution to the displayed list are covered by synthetic tests. No live rollout of these changes yet. |
-| Offline recommendation evaluation | **Ready for a second agent now.** See the task below. |
-| Personal external discovery | Local branch `codex/listener-scout` builds on `codex/listener-feedback`. [Listener Scout](abs-listener-profiles.md#listener-scout) searches Apple audiobook metadata and ranks matches privately. Live ABS evaluation is pending. |
-| Per-listener Desk conversations and scheduled history sync | Planned. |
+| Roadmap item | Status | Evidence or remaining work |
+| --- | --- | --- |
+| ABS sign-in and private profiles | Deployed | Listener mode is enabled. Local ABS sign-in, permission-filtered shelves, preferences, bookmarks and votes are available. Progress syncs on sign-in, page load and manual Sync. |
+| 1. Listener readiness and baseline | Partly complete | The shelf shows sync coverage and separates likes from listening signals. Five distinct positive books with embeddings activate the shelf profile. The ten-query baseline and a preview before import remain open. |
+| 2. Feedback on library picks | Deployed | [Listener feedback](https://github.com/joelmale/AudioShelf-Librarian/commit/cdf06d13efae4194feb8d56be6d532b69622c5cb) ties votes on For you picks to the displayed rank and score. Explicit votes outweigh playback. Bookmarks are independent. |
+| 2. Personalized external discovery | Deployed for keyword search | [Listener Scout](abs-listener-profiles.md#listener-scout) reranks Apple Books matches locally. Listeners can hide and restore titles. Scout filters out titles once they appear in the listener’s library. Carrying its vote into the library remains open. |
+| 3. Natural-language requests and audiobook ranking | Planned for listeners | Scout supports a separate maximum runtime. Interpreting style, mood, exclusions and follow-ups, plus narrator and series-aware ranking, remains open. |
+| Private Desk conversations and scheduled sync | Planned | Keep scheduled imports opt-in. Validate account isolation before enabling background sync or tuning ranking weights. |
+
+**Next priority** — Run the [two-account checks](#first-release-test) and record pass or fail for each. In parallel, a second agent can prepare the offline evaluation below from `origin/main`. The [six empty cases](../scripts/fixtures/retrieval-acceptance-queries.v1.json) still need to become ten reproducible cases. Keep private data out of Git.
 
 ### Second agent task — offline ranking evaluation
 
@@ -30,20 +32,20 @@ npm run acceptance:retrieval -- --snapshot path/to/library-snapshot.db --queries
 
 Keep the Curator module responsible for recommendation quality. Let the existing Librarian acquisition workflow handle what happens after a user selects a title.
 
-**First milestone** — Link two real Audiobookshelf (ABS) accounts to separate listener profiles in one AudioShelf instance. Prove that both can use the same book with independent progress, votes, histories and recommendations. Complete this before activating scheduled history imports or tuning the ranker.
+**First milestone** — Prove that two real ABS accounts can use the same book with independent progress, votes, histories and recommendations. The deployed version identifies a server by its canonical ABS URL and stores session credentials in memory. See [setup and rollout checks](abs-listener-profiles.md).
 
 ## Revised priority — ABS-linked listener profiles
 
 Keep one server-wide catalog, tag set and embedding index. Each signed-in listener gets a private profile, a permission-filtered view of the catalog and personal recommendations. Create the profile on first verified sign-in. Avoid bulk importing every household member's listening activity. Two people sharing one ABS account will need separate ABS accounts for independent history.
 
-### Identity and permissions
+### Identity and permissions — design targets
 
 - For households using local ABS credentials, prefer the [ABS client authentication flow](https://audiobookshelf.org/docs/documentation/server-management/api-keys/) supported by the installed server. Verify the identity through the ABS API. Retain no passwords. Use a secure server-side session and keep any renewable ABS credentials encrypted on the server. Start with sync on sign-in. Make offline refresh opt-in and revocable.
 - If both applications already use [a common OIDC provider](https://audiobookshelf.org/docs/documentation/server-management/oidc-authentication/), reuse the existing AudioShelf bearer-token verification. Bind the verified issuer and subject to an independently verified ABS account. A shared provider alone does not grant ABS API access. Never link by display name or guessed email.
-- Keep the configured service credential for catalog administration. Resolve the active listener from the authenticated session on every request. Reject unlinked users on personal endpoints. A listener may ask, vote, save and sync their own history without gaining curation, download, settings or global sync privileges.
+- Keep the configured service credential for catalog administration. Resolve the active listener from the authenticated session on every request. Reject unlinked users on personal endpoints. Listeners can vote, bookmark and sync their own history without gaining curation, download, settings or global sync privileges. Apply the same boundary to future Desk conversations.
 - Respect [ABS access restrictions](https://audiobookshelf.org/docs/documentation/server-management/user-management/) for libraries, tags and explicit content. Limit eligible books before retrieval, model context, recommendations, explanations and search suggestions. Recheck permissions on access changes. Deny private access when identity or permissions cannot be verified.
 
-### Data model
+### Data model — design targets
 
 | Scope | Design |
 | --- | --- |
@@ -57,12 +59,15 @@ Use the listener's authenticated ABS client for [current-user progress and sessi
 
 ### First release test
 
-1. Two test accounts load the same book. One finishes it, the other pauses at 20%. Repeated syncs preserve both states.
-2. Each votes differently on the same title. Rescoring a fixed pool changes only the relevant listener's results. Each account sees only its own saved choices and conversations.
-3. A private library title never enters the other listener's results or model context. Direct requests for another listener's history, thread and saved IDs fail.
-4. Switching accounts in the same browser clears the previous user's results. Disabling an ABS account blocks further access and scheduled sync. Neither listener can administer the server.
+The [listener API tests](../apps/backend/src/modules/curator/api/listener.test.ts) cover simulated accounts. The following checks require real accounts and remain open.
 
-The design above includes future capabilities. The first implementation identifies a server by its canonical ABS URL and stores session credentials in memory. Confirm the deployed sign-in flow and account permissions during staging validation.
+- [ ] **Progress** — Finish one shared book on account A and pause at 20% on B. Sync twice on each. Confirm the two snapshots remain separate and the positive count stays stable.
+- [ ] **Library feedback** — Vote in opposite directions on the same book and bookmark it on A only. Confirm each account retains its own choices after signing out and back in. Check the displayed reasons and profile counts.
+- [ ] **Scout feedback** — Search the same keywords on both accounts. Hide a shared result on A and repeat the search. Check B can still see it. Restore it on A through My Scout votes. Use a fixed candidate pool for exact rank comparisons.
+- [ ] **Access changes** — Check a restricted library item stays out of the other account’s shelf and profile. Confirm the server rejects direct attempts to use another account’s history, saved choices or list IDs. Revoke access and try a stale action. Switch accounts in one browser and check the previous shelf clears. Confirm a disabled account loses access.
+- [ ] **Operator boundary** — Check that ordinary listeners cannot access management, event sockets or MCP. Verify authenticated operator access in a separately configured administrator session.
+
+When Desk ships, check that thread IDs, private titles and model context stay isolated by account. When scheduled sync ships, verify that disabling the account stops it.
 
 ## Original assessment at 6ffd4ec
 
@@ -81,6 +86,8 @@ The live taste endpoint returned “Not enough listening or feedback signal yet�
 
 ## Feedback gaps in the original Desk and Scout flows
 
+These observations describe the shared operator flows at `6ffd4ec`. The deployed listener portal has separate sync, scoring and vote records. The historical counts above describe the original snapshot only.
+
 1. [Listening sync](https://github.com/joelmale/AudioShelf-Librarian/blob/6ffd4ec/apps/backend/src/modules/curator/api/routes/feedback.ts) has a backend endpoint. I found no active frontend or scheduled caller. The configured ABS account supplies the history. The listening and recommendation records currently lack listener-level separation.
 2. [Profile construction](https://github.com/joelmale/AudioShelf-Librarian/blob/6ffd4ec/apps/backend/src/modules/curator/core/feedback/tasteProfile.ts#L204) needs at least five distinct eligible positive books with embeddings. It skips every external-only vote. It also computes weights for negative feedback and then keeps just the vectors, losing the distinction between weak, old signals and strong, recent ones.
 3. [For You](https://github.com/joelmale/AudioShelf-Librarian/blob/6ffd4ec/apps/frontend/src/features/librarian/components/RecommendationFinder.tsx#L75) sends a raw title and author key. [Recommendation logging](https://github.com/joelmale/AudioShelf-Librarian/blob/6ffd4ec/apps/backend/src/modules/curator/core/recommendations.ts#L377) normalizes that key. The vote lacks the displayed list ID. A repeated suggestion can therefore be difficult to attribute to the correct list and rank.
@@ -90,26 +97,25 @@ The live taste endpoint returned “Not enough listening or feedback signal yet�
 
 ### 1. Establish a baseline and expose listener readiness
 
-**Listener progress** — The portal now shows liked books and listening-derived positives separately, plus counts of visible progress matched and missing at the last successful sync. Only one contribution per book counts toward the five-book threshold. Preview before import, opt-in scheduled refresh and real-library evaluation remain open.
+**Deployed** — The portal shows the connected listener, last successful sync, visible progress matched and missing, and the sources of eligible positives. Each book counts once toward the five-book threshold. Listeners can set favorite authors, genres and exclusions while history is sparse.
 
-- Use a consistent, private, read-only snapshot. Turn the [ten proposed queries](https://github.com/joelmale/AudioShelf-Librarian/blob/6ffd4ec/docs/phase-4-retrieval-query-proposal.md) into an executable local fixture with matching book IDs, embedding model and query vectors. The [checked-in fixture](https://github.com/joelmale/AudioShelf-Librarian/blob/6ffd4ec/scripts/fixtures/retrieval-acceptance-queries.v1.json) has six empty cases. The status notes record one historical live pass.
-- Display the connected listener, last successful sync, matched and unmatched books, eligible positives and profile status. Preview counts before importing. Use the existing ABS API integration. Keep profile and preference data in the sidecar.
-- Scope history, votes, impressions, saved choices and conversations by server and listener before supporting multiple accounts. Avoid assigning old records to a listener without verifying ownership.
-- After opt-in, sync manually and repeat to prove idempotence. Add scheduled refresh with visible failures. Offer a few optional favorites and avoidances while history is sparse. Keep temporary moods scoped to the request.
+**Remaining** — Complete the ten-query evaluation using a consistent private snapshot, matching book IDs, embedding model and query vectors. Add a preview before importing history. After the two-account checks, add opt-in scheduled refresh with visible failures and revocation.
 
 **Done when** a test listener with five eligible positive books gets a profile, a listener with insufficient history gets a clear explanation, and repeating a sync cannot duplicate feedback or leak history across listeners.
 
 ### 2. Make feedback affect the next list
 
-**Listener progress** — For owned titles on the listener shelf, the server stores the issued rank and score and validates the list and book when a vote arrives. [The scoring notes](abs-listener-profiles.md#how-listener-feedback-affects-picks) describe the provisional bounds. The listener Scout tab now records verified Apple IDs, normalized works, private votes and server-issued ranks. It reranks a fixed pool, suppresses rejected works and skips visible imports. Moving a vote to a later import, natural-language constraints and evaluation with human judgments remain open. The operator's shared Scout flow is unchanged.
+**Deployed** — The server validates the listener, list and candidate for votes on issued picks. The shelf gives [modest weight to listening](abs-listener-profiles.md#how-listener-feedback-affects-picks). Scout uses Apple IDs and normalized works, filters visible library matches and rejected titles, and reranks candidates using explicit choices. A finished or nearly finished book gives its author one small boost when there are no author votes. Pausing a book has no effect in Scout.
 
-- Return a server-issued candidate identity and list ID with each result. Use them on feedback and validate the association. Prefer stable provider IDs with edition mapping and use normalized title and author only as a fallback.
-- Immediately suppress a rejected title on ordinary repeat searches. Use verified metadata for soft similarity adjustments when available. Reconcile a later import to the same preference without double-counting. Preserve negative weights and remove inferred abandonment when playback resumes.
-- Rerank a fixed pool of verified candidates in code. Keep the model focused on interpretation and evidence-based explanations. Explain which evidence actually changed a result.
+**Regression checks** — Verify rank attribution, duplicate suppression and per-listener vote changes with fixed candidates. Keep negative weights proportional and clear inferred abandonment when playback resumes. Explain which evidence changed the result.
+
+**Remaining** — Reconcile a Scout vote with a later import exactly once. Check duplicate editions, preserve the distinction between saving for later and disliking, and measure whether the order improves on the same candidates. The shared operator Scout flow is unchanged.
 
 **Done when** a recorded vote joins to the correct displayed rank, the next list changes predictably on a fixed test pool, Later has no dislike effect, and a hard exclusion always wins over taste.
 
 ### 3. Improve intent and audiobook-specific ranking
+
+**Current limit** — Listener Scout sends the typed search terms to the catalog. The separate Max hours field excludes records with unknown runtimes. The requests below are acceptance targets for future work.
 
 | Request | Expected behavior |
 | --- | --- |
@@ -125,4 +131,8 @@ Ask one or two focused questions only when the answer would materially change th
 
 Run `npm run acceptance:retrieval` on the snapshot for reproducible rank comparisons. Separately test natural-language interpretation and final displayed results because precomputed vectors bypass planning. Compare the same candidate pools with taste off and on. Record human-rated relevance in the top five, hard-filter violations, duplicates, series mistakes and the rank of the first appealing title. Require zero hard-filter violations. Defer a vector database, a new graph store and additional ranking tables until measured errors or latency justify them.
 
-**Verification at effc333** — 1,949 backend tests passed and one was skipped. All 286 frontend tests passed. Typecheck, lint, build and bundle verification passed on Node 26. CI targets Node 24. Live two-account testing and human ranking evaluation remain open.
+## Verification at [810fa11](https://github.com/joelmale/AudioShelf-Librarian/commit/810fa11a06f2f6e4f2a176e9f398094b8e653091)
+
+- **Automated** — The local run passed 1,967 backend and 295 frontend tests, with one backend test skipped. GitHub [CI](https://github.com/joelmale/AudioShelf-Librarian/actions/runs/52514504043), [SAST](https://github.com/joelmale/AudioShelf-Librarian/actions/runs/52514504026), [DAST](https://github.com/joelmale/AudioShelf-Librarian/actions/runs/52514504079) and [image publication](https://github.com/joelmale/AudioShelf-Librarian/actions/runs/52514504017) passed.
+- **Deployment** — Dockhand runs that revision with listener mode enabled. The corrected NAS mount points both apps at the same library. Database, library and inbox checks pass, ABS is reachable and the container is healthy. Anonymous requests to the shelf and Scout returned 401. Management returned 403.
+- **Discovery** — A public catalog check ranked 12 of 40 records. A simulated rejection removed the first work on the next ranking. Real-account behavior and human-rated relevance remain unverified.
