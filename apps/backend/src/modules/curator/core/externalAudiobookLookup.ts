@@ -98,6 +98,49 @@ async function readBoundedJson(response: Response, maxResponseBytes: number): Pr
   return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 }
 
+const scoutItem = z.object({
+  wrapperType: z.literal('audiobook'),
+  collectionId: z.number().int().positive().safe(),
+  collectionName: z.string().trim().min(1).max(500),
+  artistName: z.string().trim().min(1).max(500),
+  primaryGenreName: z.string().trim().min(1).max(200).optional(),
+  trackTimeMillis: z.number().positive().finite().optional(),
+  collectionExplicitness: z.enum(['notExplicit', 'cleaned']),
+});
+
+export interface ScoutBook {
+  providerId: number;
+  title: string;
+  author: string;
+  genre: string | null;
+  durationSeconds: number | null;
+}
+
+// Only the listener's explicit search text leaves the server. Never forward
+// headers, library examples or inferred preferences to a catalog provider.
+export async function searchScoutCatalog(query: string, request: typeof fetch): Promise<ScoutBook[]> {
+  const url = new URL('https://itunes.apple.com/search');
+  url.search = new URLSearchParams({ term: query, media: 'audiobook', limit: '40', explicit: 'No' }).toString();
+  const response = await request(url.href, { signal: AbortSignal.timeout(10_000), redirect: 'error' });
+  if (!response.ok) throw new Error('Catalog unavailable');
+  const payload = z.object({ results: z.array(z.unknown()).max(200) })
+    .parse(await readBoundedJson(response, 1_000_000));
+  const books: ScoutBook[] = [];
+  // Apple can exceed the requested limit. Bound both parsing and ranking.
+  for (const entry of payload.results.slice(0, 40)) {
+    const result = scoutItem.safeParse(entry);
+    if (!result.success) continue;
+    const item = result.data;
+    const title = cleanEditionMarker(item.collectionName);
+    if (title) books.push({
+      title, providerId: item.collectionId, author: item.artistName,
+      genre: item.primaryGenreName ?? null,
+      durationSeconds: item.trackTimeMillis ? item.trackTimeMillis / 1000 : null,
+    });
+  }
+  return books;
+}
+
 export function createItunesAudiobookVerifier(options: {
   fetchImpl?: typeof fetch;
   timeoutMs?: number;

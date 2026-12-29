@@ -58,7 +58,115 @@ function ProfileDetails({ shelf }: { shelf: Shelf }) {
   </details>;
 }
 
-function Collection({ shelf, change, shown }: {
+type ScoutBook = {
+  providerId: number; title: string; author: string; genre: string | null;
+  durationSeconds: number | null; reason: string; verdict: Book['verdict'];
+};
+type ScoutList = { slateId: string; results: ScoutBook[]; missingRuntimes: boolean };
+type ScoutChoice = Pick<ScoutBook, 'title' | 'author' | 'providerId' | 'verdict'> & { slateId: string };
+
+function Scout({ binding, denied }: { binding: string; denied: (status: number) => void }) {
+  const [history, setHistory] = useState<ScoutChoice[] | null>(null);
+  const [list, setList] = useState<ScoutList | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const current = useRef(0);
+  useEffect(() => () => { current.current++; }, []);
+
+  async function submit(path: 'scout' | 'scout/history' | 'scout/forget' | 'scout/vote', body: object,
+    vote?: { providerId: number; verdict: Book['verdict'] }) {
+    const seq = ++current.current;
+    setBusy(true);
+    setError('');
+    if (path === 'scout') setHistory(null);
+    if (!vote) setList(null);
+    try {
+      const res = await post(path, body, binding);
+      if (seq !== current.current) return;
+      if (res.status === 401 || res.status === 403) { denied(res.status); return; }
+      if (res.status === 429) { setError('Too many searches. Try again in a minute.'); return; }
+      if (res.status === 404) { setList(null); setError('Run your search again to vote.'); return; }
+      if (!res.ok) throw new Error();
+      if (path === 'scout/history' || path === 'scout/forget') {
+        const choices = await res.json() as ScoutChoice[];
+        if (seq === current.current) setHistory(choices);
+      } else if (vote) {
+        setList(old => old && { ...old, results: old.results.map(book =>
+          book.providerId === vote.providerId ? { ...book, verdict: vote.verdict } : book) });
+      } else {
+        const next = await res.json() as ScoutList;
+        if (seq === current.current) setList(next);
+      }
+    } catch {
+      if (seq === current.current) setError(path !== 'scout' ? 'Could not update your Scout votes. Try again.'
+        : 'Scout could not reach the catalog. Try again.');
+    } finally {
+      if (seq === current.current) setBusy(false);
+    }
+  }
+
+  return <fieldset disabled={busy} aria-busy={busy}>
+    <form className="ls-panel ls-form ls-scout" onSubmit={event => {
+      event.preventDefault();
+      const data = new FormData(event.currentTarget);
+      const query = String(data.get('query')).trim();
+      if (!query) { setError('Enter a title, author or keyword.'); return; }
+      void submit('scout', { query, maxHours: data.get('hours') ? Number(data.get('hours')) : undefined });
+    }}>
+      <div><h2>Find audiobooks beyond your library</h2>
+        <p>Scout sends your search terms to Apple Books. Your preferences, votes and listening history stay on this server.</p>
+      </div>
+      <div className="ls-tools">
+        <label>Title, author or keywords<input type="search" name="query" autoComplete="off" required maxLength={160} placeholder="Coastal mystery" /></label>
+        <label>Max hours (optional)<input type="number" name="hours" min="0.1" max="100" step="0.1" placeholder="Any length" /></label>
+        <button className="ls-primary">Search Scout</button>
+      </div>
+      <div className="ls-tools">
+        <button type="button" onClick={() => submit('scout/history', {})}>My Scout votes</button>
+        <small>Many titles have no runtime and drop out when you set a time limit.</small>
+      </div>
+    </form>
+    {busy && <p role="status">Updating Scout…</p>}
+    {error && <p role="alert">{error}</p>}
+    {history && <section>
+      <h2>My Scout votes</h2>
+      {!history.length && <p>You have no active Scout votes.</p>}
+      <div className="ls-grid">{history.map(({ slateId, providerId, title, author, verdict }) =>
+        <article key={providerId} className="ls-panel">
+          <small>{verdict === 'rejected' ? 'Hidden' : 'Liked'}</small>
+          <h2>{title}</h2><p>{author}</p>
+          <button onClick={() => submit('scout/forget', { slateId, providerId })}>
+            {verdict === 'rejected' ? 'Restore title' : 'Remove like'}
+          </button>
+        </article>)}</div>
+    </section>}
+    {list && !list.results.length && <p role="status">{list.missingRuntimes
+      ? 'No matches with a verified runtime in that range. Try removing the time limit.'
+      : 'No matching audiobooks. Try fewer keywords or check your preferences.'}</p>}
+    <div className="ls-grid">{list?.results.map(book =>
+      <article className="ls-panel" key={book.providerId}>
+        <small>{book.reason}</small>
+        <h2>{book.title}</h2><p>{book.author}</p>
+        <small>{[book.genre, book.durationSeconds && Math.ceil(book.durationSeconds / 60) + ' min'].filter(Boolean).join(' · ')}</small>
+        <div className="ls-tools">
+          {(['accepted', 'rejected'] as const).map(value => {
+            const active = book.verdict === value;
+            const label = value === 'accepted' ? 'More like this' : 'Hide from future searches';
+            const vote = { providerId: book.providerId, verdict: active ? null : value };
+            return <button key={value} aria-pressed={active} title={label} aria-label={label + ' — ' + book.title}
+              onClick={() => submit('scout/vote', { slateId: list.slateId, ...vote }, vote)}>
+              {value === 'accepted' ? <ThumbsUp /> : <ThumbsDown />}
+            </button>;
+          })}
+          <a href={'https://books.apple.com/us/audiobook/id' + book.providerId} rel="noreferrer" target="_blank">Apple Books ↗</a>
+        </div>
+        {book.verdict === 'rejected' && <small>Hidden next time. Tap again to undo.</small>}
+      </article>)}</div>
+  </fieldset>;
+}
+
+function Collection({ shelf, change, shown, denied }: {
+  denied: (status: number) => void;
   shelf: Shelf; change: (value: object) => void; shown: (slateId: string, binding: string) => void;
 }) {
   const [tab, setTab] = useState('For you');
@@ -76,15 +184,16 @@ function Collection({ shelf, change, shown }: {
     return () => document.removeEventListener('visibilitychange', report);
   }, [picks, recommendations.length, slateId, binding, shown]);
   const byId = new Map(shelf.books.map(b => [b.id, b]));
-  const list = picks ? shelf.recommendations.map(r => ({ book: byId.get(r.id)!, reason: r.reason }))
+  const list = tab === 'Scout' ? [] : picks ? shelf.recommendations.map(r => ({ book: byId.get(r.id)!, reason: r.reason }))
     : shelf.books.filter(b => (tab !== 'Saved' || b.saved) &&
       [b.title, b.author, ...b.genres].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
       .map(book => ({ book, reason: '' }));
   return <>
-    <nav aria-label="My books">{['For you', 'Library', 'Saved'].map(name =>
+    <nav aria-label="My books">{['For you', 'Library', 'Saved', 'Scout'].map(name =>
       <button key={name} aria-pressed={name === tab} onClick={() => {
         setTab(name); setSearch(''); setLimit(24);
       }}>{name}</button>)}</nav>
+    {tab === 'Scout' ? <Scout key={slateId} binding={binding} denied={denied} /> : <>
     {!picks && <input aria-label="Search books" type="search" placeholder="Search title, author or genre"
       value={search} onChange={e => { setSearch(e.target.value); setLimit(24); }} />}
     {!list.length && <p>{tab === 'Saved' ? 'Use the bookmark on a book to save it here.'
@@ -110,6 +219,7 @@ function Collection({ shelf, change, shown }: {
       </article>
     ))}</div>
     {limit < list.length && <button onClick={() => setLimit(limit + 24)}>Show more</button>}
+    </>}
   </>;
 }
 
@@ -240,7 +350,11 @@ export default function ListenerApp() {
         </div>
       </section>
       {editing ? <PreferencesForm initial={shelf.preferences} save={preferences => send('change', { type: 'preferences', preferences }, shelf.binding)} />
-        : <Collection shelf={shelf} shown={shown} change={value => send('change', value, shelf.binding)} />}
+        : <Collection shelf={shelf} shown={shown} denied={status => {
+          clear();
+          setUnconfirmed(status !== 401);
+          setError(status === 401 ? 'Please sign in again.' : 'Your library access changed. Please try again.');
+        }} change={value => send('change', value, shelf.binding)} />}
     </fieldset>}
   </main>;
 }

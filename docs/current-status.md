@@ -1,5 +1,13 @@
 # Current agent checkpoint
 
+## Listener Scout
+
+Local branch `codex/listener-scout` adds [private external discovery](abs-listener-profiles.md#listener-scout)
+on top of listener feedback. Search uses public Apple audiobook metadata. The
+server reranks matches and records each listener's choices separately. Validate
+with two real accounts before rollout. Natural-language intent and transferring
+votes to newly imported books remain open.
+
 ## Listener feedback
 
 `codex/listener-feedback` extends the listener portal with a profile breakdown,

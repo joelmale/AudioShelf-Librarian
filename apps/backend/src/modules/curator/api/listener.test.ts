@@ -30,8 +30,13 @@ async function setup() {
   const tokens = (id: string, suffix = '') => Response.json({ user: {
     id, accessToken: 'access-' + id + suffix, refreshToken: 'refresh-' + id,
   } });
+  const catalog = { results: [] as unknown[], calls: [] as { url: URL; init?: RequestInit }[] };
   const upstream = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
+    if (path === '/search') {
+      catalog.calls.push({ url: new URL(String(url)), init });
+      return Response.json({ results: catalog.results });
+    }
     const headers = new Headers(init?.headers);
     if (path === '/login') {
       const { username, password } = JSON.parse(String(init?.body));
@@ -95,8 +100,134 @@ async function setup() {
     const shelf = await open.json();
     return { key, shelf, change: (body: object) => post('change', key, body, shelf.binding) };
   };
-  return { post, login, db, flags, upstream, base };
+  return { post, login, db, flags, upstream, base, catalog };
 }
+
+const item = (collectionId: number, collectionName: string, artistName: string, primaryGenreName = 'Mystery') => ({
+  wrapperType: 'audiobook', collectionId, collectionName, artistName, primaryGenreName,
+  trackTimeMillis: 28_800_000, collectionExplicitness: 'notExplicit',
+});
+
+it('reranks the same public catalog privately and ties changes to a real result and listener', async () => {
+  const { login, post, catalog, db, flags } = await setup();
+  catalog.results = [item(10, 'Blue tide', 'Wave'), item(20, 'Harbor', 'Leaf'), item(30, 'Pier', 'Bay')];
+  const a = await login('a');
+  const b = await login('b');
+  const search = async (account: typeof a) => {
+    const res = await post('scout', account.key, { query: 'coastal & mystery' }, account.shelf.binding);
+    expect(res.status).toBe(200);
+    return res.json();
+  };
+  const first = await search(a);
+  const second = await search(b);
+  expect(first.results[0]).toMatchObject({ providerId: 20, reason: 'You listened to this author' });
+  expect(second.results[0]).toMatchObject({ providerId: 10, reason: 'Catalog match' });
+  expect(catalog.calls).toHaveLength(2);
+  for (const { url, init } of catalog.calls) {
+    expect(url.origin + url.pathname).toBe('https://itunes.apple.com/search');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      term: 'coastal & mystery', media: 'audiobook', limit: '40', explicit: 'No',
+    });
+    expect(init?.headers).toBeUndefined();
+    expect(init?.body).toBeUndefined();
+    expect(init?.redirect).toBe('error');
+  }
+  const vote = { slateId: second.slateId, providerId: 30, verdict: 'accepted' };
+  const send = (data: object) => post('scout/vote', b.key, data, b.shelf.binding);
+  expect((await post('scout/vote', a.key, vote, a.shelf.binding)).status).toBe(404);
+  expect((await send({ ...vote, providerId: 99 })).status).toBe(404);
+  expect((await send({ ...vote, rank: 0, title: 'Forged' })).status).toBe(400);
+  expect((await send(vote)).status).toBe(204);
+  catalog.results = [item(10, 'Blue tide', 'Wave'), item(20, 'Harbor', 'Leaf'), item(31, 'Pier II', 'Bay')];
+  expect((await search(b)).results[0]).toMatchObject({ providerId: 31, reason: 'You liked this author' });
+  expect((await search(a)).results[0].providerId).toBe(20);
+  expect((await send({ ...vote, verdict: 'rejected' })).status).toBe(204);
+  catalog.results = [item(30, 'Pier revised', 'Bay'), item(32, 'Pier (Unabridged)', 'Bay')];
+  expect((await search(b)).results).toEqual([]);
+  expect((await search(a)).results).toHaveLength(2);
+  expect((await send({ ...vote, verdict: null })).status).toBe(204);
+  expect((await search(b)).results).toHaveLength(2);
+  expect(db.getRecFeedback()).toEqual([]);
+  flags.empty = true;
+  catalog.results = [item(10, 'Blue tide', 'Wave'), item(20, 'Harbor', 'Leaf')];
+  expect((await search(a)).results[0].providerId).toBe(10);
+});
+
+it('enforces hard filters before preferences, drops unsafe metadata and collapses editions', async () => {
+  const { login, post, catalog } = await setup();
+  const a = await login('a');
+  await a.change({ type: 'preferences', preferences: {
+    authors: ['Bay'], genres: ['Horror'], avoid: ['Horror'], hideFinished: false,
+  } });
+  catalog.results = [
+    item(1, 'Garden (Unabridged)', 'Leaf'), item(2, 'Night', 'Bay', 'Horror'),
+    { ...item(3, 'Long', 'Bay'), trackTimeMillis: 28_800_001 },
+    { ...item(4, 'Unknown', 'Bay'), trackTimeMillis: undefined },
+    { ...item(5, 'Song', 'Bay'), wrapperType: 'track' },
+    { ...item(6, 'Explicit', 'Bay'), collectionExplicitness: 'explicit' },
+    item(7, '!!!', 'Bay'), null, item(8, 'Other', 'Reef'),
+    { ...item(9, 'Sun', 'Bay'), collectionViewUrl: 'https://bad.test', description: 'raw' },
+    item(10, 'SUN (Unabridged)', 'BAY'), item(9, 'Sunrise', 'Bay'),
+  ];
+  const result = await post('scout', a.key, { query: 'sea', maxHours: 8 }, a.shelf.binding);
+  const { results } = await result.json();
+  expect(results).toHaveLength(2);
+  expect(results[0]).toEqual({ title: 'Sun', author: 'Bay', providerId: 9, genre: 'Mystery',
+    durationSeconds: 28800, reason: 'Favorite author', verdict: null });
+  expect(results[1].providerId).toBe(8);
+});
+
+it('limits searches per verified account and tolerates excess provider rows without ranking them', async () => {
+  const { login, post, catalog, db } = await setup();
+  const a = await login('a');
+  const b = await login('b');
+  db.upsertBook({ ...db.getBook('garden')!, author: null });
+  catalog.results = [item(1, 'Garden (Unabridged)', 'New attribution'), item(2, 'Harbor', 'Bay'),
+    ...Array(38).fill(null), item(41, 'Beyond the limit', 'Leaf')];
+  const search = (user: typeof a, binding = user.shelf.binding) => post('scout', user.key, { query: 'bay' }, binding);
+  for (let i = 0; i < 12; i++) expect((await search(a, 'stale')).status).toBe(401);
+  for (let i = 0; i < 12; i++) {
+    const res = await search(a);
+    expect(res.status).toBe(200);
+    expect((await res.json()).results).toEqual([expect.objectContaining({ providerId: 2 })]);
+  }
+  expect((await search(a)).status).toBe(429);
+  expect((await search(b)).status).toBe(200);
+  expect(catalog.calls).toHaveLength(13);
+});
+
+it('restores a hidden work from private vote history after leaving a search', async () => {
+  const { login, post, catalog } = await setup();
+  const a = await login('a');
+  const b = await login('b');
+  catalog.results = [{ ...item(30, 'Pier', 'Bay'), trackTimeMillis: undefined }];
+  const call = async (path: string, body = {}, account = a) =>
+    (await post(path, account.key, body, account.shelf.binding)).json();
+  expect(await call('scout', { query: 'sea', maxHours: 8 })).toMatchObject({ results: [], missingRuntimes: true });
+  const search = () => call('scout', { query: 'sea' });
+  const ref = { slateId: (await search()).slateId, providerId: 30 };
+  const vote = { ...ref, verdict: 'rejected' };
+  expect((await post('scout/vote', a.key, vote, a.shelf.binding)).status).toBe(204);
+  expect((await search()).results).toEqual([]);
+  expect(await call('scout/forget', ref, b)).toEqual([]);
+  expect(await call('scout/history')).toEqual([{ ...vote, title: 'Pier', author: 'Bay' }]);
+  expect(await call('scout/forget', ref)).toEqual([]);
+  expect((await search()).results).toHaveLength(1);
+});
+
+it('fails closed before catalog access and keeps upstream failures private', async () => {
+  const { login, post, catalog } = await setup();
+  const a = await login('a');
+  expect((await post('scout', a.key, { query: 'test' }, 'stale')).status).toBe(401);
+  for (const body of [{ query: ' ' }, { query: 'test', maxHours: -1 }, { query: 'test', user: 'b' }]) {
+    expect((await post('scout', a.key, body, a.shelf.binding)).status).toBe(400);
+  }
+  expect(catalog.calls).toHaveLength(0);
+  catalog.results = Array(201).fill('private upstream response');
+  const res = await post('scout', a.key, { query: 'test' }, a.shelf.binding);
+  expect(res.status).toBe(503);
+  expect(await res.text()).not.toMatch(/private|upstream/);
+});
 
 it('isolates profiles, playback, preferences, saves and votes on the same books', async () => {
   const { login, post, db, flags } = await setup();

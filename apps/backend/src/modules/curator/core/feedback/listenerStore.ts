@@ -1,3 +1,4 @@
+import { ScoutStore, scoutSchema } from './scoutStore.js';
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
@@ -43,6 +44,7 @@ CREATE TABLE IF NOT EXISTS listener_picks (
 );
 CREATE INDEX IF NOT EXISTS listener_picks_pending
   ON listener_picks(listener, created_at) WHERE shown_at IS NULL;
+${scoutSchema}
 `;
 
 const terms = z.array(z.string().trim().min(1).max(100)).max(30);
@@ -68,6 +70,8 @@ export class ListenerStore {
     this.id = (db.prepare('SELECT id FROM listener_profiles WHERE server=? AND abs_user=?')
       .get(server, user) as { id: number }).id;
   }
+
+  get scout() { return new ScoutStore(this.db, this.id); }
 
   sync(progress: ListeningProgress[], sessions: ListeningSession[], now: number, gaps: Set<string> = new Set()) {
     this.db.transaction(() => {

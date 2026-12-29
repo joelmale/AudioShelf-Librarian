@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { ListenerSessions, credentials, lifetime, SignInRequired } from '../../../security/listenerSessions.js';
 import { changeSchema } from '../core/feedback/listenerStore.js';
 import { listenerShelf } from '../core/feedback/listenerShelf.js';
+import { rankScout, scoutSearch, scoutVote } from '../core/feedback/listenerScout.js';
+import { searchScoutCatalog } from '../core/externalAudiobookLookup.js';
 import { ABSAuthError } from '../core/errors.js';
 import type { ApiServices } from './services.js';
 
@@ -46,6 +48,64 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     if (binding) sessions.check(id, binding);
     await sessions.logout(id);
     res.clearCookie(cookie, options).sendStatus(204);
+  });
+
+  type SearchContext = {
+    input: z.infer<typeof scoutSearch>;
+    session: Awaited<ReturnType<ListenerSessions['verify']>>;
+  };
+  const catalogLimit = rateLimit({
+    windowMs: 60_000, limit: 12,
+    keyGenerator: (_req, res) => (res.locals.search as SearchContext).session.id,
+  });
+  router.post('/scout', async (req, res, next) => {
+    const input = scoutSearch.safeParse(req.body);
+    if (!input.success) { res.sendStatus(400); return; }
+    const id = key(req);
+    const session = await sessions.verify(id, req.get('x-listener-binding') ?? '');
+    res.locals.search = { input: input.data, session } satisfies SearchContext;
+    next();
+  }, catalogLimit, async (req, res) => {
+    const id = key(req);
+    const { input, session } = res.locals.search as SearchContext;
+    const { client, id: user, binding } = session;
+    let catalog;
+    try {
+      catalog = await searchScoutCatalog(input.query, request);
+    } catch {
+      sessions.check(id, binding);
+      res.sendStatus(503);
+      return;
+    }
+    const visible = await client.visibleBookIds();
+    sessions.check(id, binding);
+    const books = db.getAllBooks().filter(book => visible.has(book.id));
+    const store = db.listener(server, user);
+    const state = store.read(new Set(books.map(b => b.id)), visible);
+    const now = Date.now();
+    const picks = rankScout(catalog, books, state, store.scout.votes(), input.maxHours, now);
+    res.json({ ...store.scout.issue(picks, now),
+      missingRuntimes: input.maxHours !== undefined && catalog.some(b => b.durationSeconds === null) });
+  });
+
+  router.post(['/scout/history', '/scout/forget'], async (req, res) => {
+    const forget = req.path === '/scout/forget'
+      ? scoutVote.pick({ slateId: true, providerId: true }).safeParse(req.body) : null;
+    if (!(forget ?? empty.safeParse(req.body)).success) { res.sendStatus(400); return; }
+    const { id: user } = await sessions.verify(key(req), req.get('x-listener-binding') ?? '');
+    const { scout } = db.listener(server, user);
+    if (forget?.success) scout.forget(forget.data.slateId, forget.data.providerId);
+    res.json(scout.history());
+  });
+
+  router.post('/scout/vote', async (req, res) => {
+    const input = scoutVote.safeParse(req.body);
+    if (!input.success) { res.sendStatus(400); return; }
+    const id = key(req);
+    const { id: user, binding } = await sessions.verify(id, req.get('x-listener-binding') ?? '');
+    sessions.check(id, binding);
+    const { slateId, providerId, verdict } = input.data;
+    res.sendStatus(db.listener(server, user).scout.vote(slateId, providerId, verdict, Date.now()) ? 204 : 404);
   });
 
   router.post(['/open', '/sync', '/change', '/shown'], async (req, res) => {

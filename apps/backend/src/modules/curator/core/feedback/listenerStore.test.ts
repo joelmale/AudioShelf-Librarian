@@ -15,6 +15,22 @@ beforeEach(() => {
 });
 afterEach(() => db.close());
 
+it('keeps the voted Scout list, its server rank and score, and only one active vote per work', () => {
+  db.exec(listenerSchema);
+  const book = { providerId: 44, work: 'ext:tide|bay', title: 'Tide', author: 'Bay', genre: 'Mystery',
+    score: 0.96, durationSeconds: null, reason: 'Catalog match', verdict: null };
+  const first = a.scout.issue([{ ...book, providerId: 22, work: 'ext:sea|bay', title: 'Sea' }, book], 1);
+  const second = a.scout.issue([{ ...book, providerId: 55 }], 3);
+  expect(a.scout.vote(first.slateId, 44, 'rejected', 4)).toBe(true);
+  expect(a.scout.vote(second.slateId, 55, 'accepted', 5)).toBe(true);
+  expect(a.scout.votes()).toEqual([expect.objectContaining({ providerId: 55, verdict: 'accepted' })]);
+  expect(new ListenerStore(db, 'other', 'a').scout.votes()).toEqual([]);
+  a.scout.issue([], 100_000_000);
+  expect(db.prepare('SELECT rank, score, verdict FROM listener_scout_picks WHERE slate=? ORDER BY rank')
+    .all(first.slateId)).toEqual([{ rank: 0, score: 0.96, verdict: null }, { rank: 1, score: 0.96, verdict: 'rejected' }]);
+  expect(a.scout.vote(first.slateId, 44, null, 100_000_000)).toBe(false);
+});
+
 function trace(slate: string) {
   return db.prepare('SELECT rank,score,shown_at,voted_at,verdict FROM listener_picks WHERE slate=? AND book=?')
     .get(slate, 'moon');

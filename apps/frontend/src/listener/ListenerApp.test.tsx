@@ -33,6 +33,60 @@ async function render() {
   return element;
 }
 
+it('searches Scout explicitly, renders the ranking reason and binds a vote and undo to the result', async () => {
+  const result = { slateId: 'external', results: [{ providerId: 37, title: 'Harbor', author: 'Bay',
+    durationSeconds: 3600, genre: 'Mystery', verdict: null, reason: 'Favorite author' }] };
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(result))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }));
+  const element = await render();
+  await act(async () => Array.from(element.querySelectorAll('button')).find(b => b.textContent === 'Scout')!.click());
+  expect(mock).toHaveBeenCalledTimes(2);
+  const form = element.querySelector('form')!;
+  form.querySelector<HTMLInputElement>('[name=query]')!.value = '  mystery  ';
+  form.querySelector<HTMLInputElement>('[name=hours]')!.value = '8';
+  await act(async () => form.requestSubmit());
+  expect(mock.mock.calls[2]![0]).toBe('/api/listener/scout');
+  expect(JSON.parse(String(mock.mock.calls[2]![1]!.body))).toEqual({ query: 'mystery', maxHours: 8 });
+  expect(element.textContent).toContain('Favorite author');
+  expect(element.textContent).toContain('60 min');
+  const down = element.querySelector<HTMLButtonElement>('button[aria-label^="Hide from future"]')!;
+  for (const [i, verdict] of (['rejected', null] as const).entries()) {
+    await act(async () => down.click());
+    const [url, init] = mock.mock.calls[i + 3]!;
+    expect(url).toBe('/api/listener/scout/vote');
+    expect(new Headers(init!.headers).get('x-listener-binding')).toBe('first');
+    expect(JSON.parse(String(init!.body))).toEqual({ slateId: 'external', providerId: 37, verdict });
+    expect(down.getAttribute('aria-pressed')).toBe(String(!!verdict));
+  }
+  await act(async () => form.requestSubmit());
+  expect(element.textContent).not.toContain('Harbor');
+  expect(element.textContent).not.toContain('Sam');
+  expect(element.querySelector('input[name=password]')).toBeTruthy();
+});
+
+it('restores an earlier rejection from My Scout votes without submitting a new search', async () => {
+  const ref = { slateId: 'old', providerId: 3 };
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json([{ ...ref, title: 'Harbor', author: 'Bay', verdict: 'rejected' }]))
+    .mockResolvedValueOnce(Response.json([]));
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(b => b.textContent === label)!.click());
+  await click('Scout');
+  await click('My Scout votes');
+  expect(element.textContent).toContain('Harbor');
+  await click('Restore title');
+  expect(element.textContent).toContain('no active Scout votes');
+  expect(mock.mock.calls[2]![0]).toBe('/api/listener/scout/history');
+  expect(mock.mock.calls[3]![0]).toBe('/api/listener/scout/forget');
+  expect(JSON.parse(String(mock.mock.calls[3]![1]!.body))).toEqual(ref);
+});
+
 it('signs in, updates preferences and removes private state on logout', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(null, { status: 401 }))
     .mockResolvedValueOnce(new Response(null, { status: 204 }))

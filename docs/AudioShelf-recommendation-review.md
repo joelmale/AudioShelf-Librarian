@@ -10,7 +10,8 @@ The initial listener portal shipped on `main` at [5009dec](https://github.com/jo
 | Live validation with two ABS accounts and operator access checks | Sign-in page and anonymous denials verified for the original portal. Two real accounts and authenticated operator access still need validation. |
 | Listener feedback and readiness | Implemented on `codex/listener-feedback`. Progress counts, modest listening influence and attribution to the displayed list are covered by synthetic tests. No live rollout of these changes yet. |
 | Offline recommendation evaluation | **Ready for a second agent now.** See the task below. |
-| Per-listener Desk conversations, Scout discovery and scheduled history sync | Planned. The current listener portal recommends mirrored library titles only. |
+| Personal external discovery | Local branch `codex/listener-scout` builds on `codex/listener-feedback`. [Listener Scout](abs-listener-profiles.md#listener-scout) searches Apple audiobook metadata and ranks matches privately. Live ABS evaluation is pending. |
+| Per-listener Desk conversations and scheduled history sync | Planned. |
 
 ### Second agent task — offline ranking evaluation
 
@@ -100,7 +101,7 @@ The live taste endpoint returned “Not enough listening or feedback signal yet�
 
 ### 2. Make feedback affect the next list
 
-**Listener progress** — For owned titles on the listener shelf, the server stores the issued rank and score and validates the list and book when a vote arrives. [The scoring notes](abs-listener-profiles.md#how-listener-feedback-affects-picks) describe the provisional bounds. The operator's external Scout flow still needs separate candidate identity, verified metadata, imported-title reconciliation and rank attribution.
+**Listener progress** — For owned titles on the listener shelf, the server stores the issued rank and score and validates the list and book when a vote arrives. [The scoring notes](abs-listener-profiles.md#how-listener-feedback-affects-picks) describe the provisional bounds. The listener Scout tab now records verified Apple IDs, normalized works, private votes and server-issued ranks. It reranks a fixed pool, suppresses rejected works and skips visible imports. Moving a vote to a later import, natural-language constraints and evaluation with human judgments remain open. The operator's shared Scout flow is unchanged.
 
 - Return a server-issued candidate identity and list ID with each result. Use them on feedback and validate the association. Prefer stable provider IDs with edition mapping and use normalized title and author only as a fallback.
 - Immediately suppress a rejected title on ordinary repeat searches. Use verified metadata for soft similarity adjustments when available. Reconcile a later import to the same preference without double-counting. Preserve negative weights and remove inferred abandonment when playback resumes.
