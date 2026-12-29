@@ -6,6 +6,7 @@ import { parseBlob } from "music-metadata";
 import pLimit from "p-limit";
 import { assertContained } from "../../../security/paths.js";
 import { AUDIO_EXTENSIONS, isPartFolder } from "./audioLayout.js";
+import { extractNarratorFromComments } from "./narratorMetadata.js";
 
 const MAX_ENTRIES = 10_000;
 const MAX_DEPTH = 16;
@@ -269,7 +270,7 @@ async function readTags(root: string, file: CollectionFile, signal?: AbortSignal
       album: tagText(common.album),
       artist: tagText(common.albumartist || common.artist),
       trackArtist: tagText(common.artist),
-      narrator: tagText(common.composer?.join(", ")),
+      narrator: tagText(common.composer?.join(", ") || extractNarratorFromComments(common.comment)),
       track: common.track?.no ?? undefined,
       trackTotal: common.track?.of ?? undefined,
       discTotal: common.disk?.of ?? undefined,

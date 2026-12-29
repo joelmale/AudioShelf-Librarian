@@ -319,6 +319,44 @@ describe('MetadataScanner', () => {
     await expect(scanner.scanTarget(second, { inboxEntry: true })).rejects.toThrow('dedicated book folder');
   });
 
+  it('reads ABS plural narrators array and publishedYear from metadata.json and falls back to narrator-only ID3 comments', async () => {
+    const directory = path.join(inbox, 'Beach Music');
+    writeFixture(directory, '01.mp3');
+    writeFixture(directory, 'metadata.json', JSON.stringify({
+      title: 'Beach Music',
+      authors: ['Pat Conroy'],
+      narrators: ['Frank Muller'],
+      publishedYear: '1996',
+    }));
+
+    await expect(scanner.scanTarget(directory)).resolves.toMatchObject({
+      title: 'Beach Music',
+      authors: ['Pat Conroy'],
+      narrator: 'Frank Muller',
+      published_year: 1996,
+    });
+
+    const loose = writeFixture(inbox, 'Solo.mp3');
+    vi.mocked(parseFile).mockResolvedValue({
+      common: {
+        title: 'Solo',
+        artist: 'Author Name',
+        comment: [{ descriptor: '', text: 'Read by Frank Muller' }],
+        disk: { no: null, of: null },
+        track: { no: null, of: null },
+        movementIndex: { no: null, of: null },
+      },
+      format: { duration: 1200, tagTypes: [], trackInfo: [] },
+      native: {},
+      quality: { warnings: [] },
+    });
+
+    await expect(scanner.scanTarget(loose)).resolves.toMatchObject({
+      narrator: 'Frank Muller',
+      metadata_source: 'id3_tags',
+    });
+  });
+
   it('holds a mixed package in automatic intake before applying its metadata', async () => {
     const mixed = path.join(inbox, 'Package');
     writeFixture(mixed, 'Part 1.mp3');

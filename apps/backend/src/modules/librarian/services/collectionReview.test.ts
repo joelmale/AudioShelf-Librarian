@@ -320,7 +320,8 @@ describe("collection import review", () => {
       book: expect.objectContaining({ title, authors: [author], narrator: "Example Narrator" }),
     }));
     const copied = JSON.parse(await fs.readFile(path.join(library, title, "metadata.json"), "utf8"));
-    expect(copied).toMatchObject({ title, authors: [author], narrator: "Example Narrator", publisher: sourceMetadata.publisher });
+    expect(copied).toMatchObject({ title, authors: [author], narrators: ["Example Narrator"], publisher: sourceMetadata.publisher });
+    expect(copied).not.toHaveProperty("narrator");
     expect(JSON.parse(await fs.readFile(path.join(source, folder, "metadata.json"), "utf8"))).toEqual(sourceMetadata);
   });
 
@@ -523,6 +524,44 @@ describe("collection import review", () => {
     expect(executeAction).not.toHaveBeenCalled();
     expect(scan).toHaveBeenCalledTimes(1);
     expect(await fs.readdir(path.join(library, "First book"))).toEqual([]);
+  });
+
+  it("writes ABS-compatible narrators array and clears narrator-only description when staging sidecars", async () => {
+    await fixture(
+      "First/metadata.json",
+      JSON.stringify({ narrator: "Frank Muller", description: "Read by Frank Muller" }),
+    );
+    const { review } = harness();
+    const preview = await review.preview(source);
+    const candidate = preview.candidates.find(entry => entry.files.includes("First/01.mp3"))!;
+    const result = await review.approve(source, preview.fingerprint, [{ ...first, files: candidate.files }]);
+    expect(result.counts.imported).toBe(1);
+    const staged = JSON.parse(await fs.readFile(path.join(library, first.title, "metadata.json"), "utf8"));
+    expect(staged).toMatchObject({
+      title: first.title,
+      authors: [first.author],
+      narrators: ["Frank Muller"],
+      description: null,
+    });
+    expect(staged).not.toHaveProperty("narrator");
+  });
+
+  it("preserves real descriptions in existing sidecars when staging", async () => {
+    const realDescription = "An unforgettable epic of war and friendship.";
+    await fixture(
+      "First/metadata.json",
+      JSON.stringify({ narrators: ["George Guidall", "Davina Porter"], description: realDescription }),
+    );
+    const { review } = harness();
+    const preview = await review.preview(source);
+    const candidate = preview.candidates.find(entry => entry.files.includes("First/01.mp3"))!;
+    const result = await review.approve(source, preview.fingerprint, [{ ...first, files: candidate.files }]);
+    expect(result.counts.imported).toBe(1);
+    const staged = JSON.parse(await fs.readFile(path.join(library, first.title, "metadata.json"), "utf8"));
+    expect(staged).toMatchObject({
+      narrators: ["George Guidall", "Davina Porter"],
+      description: realDescription,
+    });
   });
 
   it("reports inaccessible staging without touching the source or library", async () => {

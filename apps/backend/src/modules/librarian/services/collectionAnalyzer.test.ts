@@ -432,6 +432,23 @@ describe("collection analyzer", () => {
     expect((await analyzeCollection(root)).fingerprint).not.toBe(preview.fingerprint);
   });
 
+  it("extracts narrator from a narrator-only comment when composer is absent", async () => {
+    write("Book/01.mp3", {
+      album: "Beach Music",
+      artist: "Pat Conroy",
+      comment: [{ descriptor: "", text: "Read by Frank Muller" }],
+    } as Tags);
+    write("Book/02.mp3", {
+      album: "Beach Music",
+      artist: "Pat Conroy",
+      comment: [{ descriptor: "", text: "Read by Frank Muller" }],
+    } as Tags);
+    const preview = await analyzeCollection(root);
+    expect(preview.candidates).toMatchObject([
+      { title: "Book", author: "Pat Conroy", narrator: "Frank Muller" },
+    ]);
+  });
+
   it("honors cancellation and bounds a metadata read without dropping a known filename", async () => {
     const totalBytes = 9 * 1024 * 1024;
     const target = write("Title.m4b");

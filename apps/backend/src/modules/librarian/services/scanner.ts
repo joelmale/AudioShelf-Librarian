@@ -8,6 +8,7 @@ import { AudiobookOrganizer } from "./organizer.js";
 import { AUDIO_EXTENSIONS, PART_FOLDER_PREFIXES, isDigit, isPartFolder, COLLECTION_REVIEW_REASON } from "./audioLayout.js";
 export { AUDIO_EXTENSIONS } from "./audioLayout.js";
 import { analyzeCollection, hasCollectionLayout } from "./collectionAnalyzer.js";
+import { extractNarratorFromComments, normalizeNarratorList } from "./narratorMetadata.js";
 
 /**
  * Caps concurrent directory traversal. The recursive walk fans out over every
@@ -302,9 +303,9 @@ export class MetadataScanner {
       const res: Partial<Book> & { confidence_score: number } = {
         title: (data.title || '').replace(/_/g, ' '),
         authors,
-        narrator: data.narrator,
+        narrator: normalizeNarratorList(data.narrators ?? data.narrator).join(', ') || undefined,
         publisher: data.publisher,
-        published_year: this.parseYear(data.publishYear),
+        published_year: this.parseYear(data.publishedYear ?? data.publishYear),
         isbn: data.isbn,
         language: data.language,
         genre: data.genre,
@@ -336,7 +337,7 @@ export class MetadataScanner {
       const res: Partial<Book> & { confidence_score: number } = {
         title,
         authors: common.artist ? common.artist.split(/[,;&]| and /i).map(s => s.trim()) : [],
-        narrator: common.composer ? common.composer.join(', ') : undefined,
+        narrator: common.composer?.length ? common.composer.join(', ') : extractNarratorFromComments(common.comment),
         genre: common.genre ? common.genre.join(', ') : undefined,
         published_year: this.parseYear(common.year || common.date),
         confidence_score: 0.8

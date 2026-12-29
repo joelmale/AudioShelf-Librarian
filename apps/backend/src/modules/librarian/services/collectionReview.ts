@@ -10,6 +10,7 @@ import type { IngestRunner } from "./ingestRunner.js";
 import { analyzeCollection, type CollectionCandidate, type CollectionPreview } from "./collectionAnalyzer.js";
 import { AUDIO_EXTENSIONS } from "./audioLayout.js";
 import { verifyConvertedCollectionAudio } from "./collectionConversion.js";
+import { normalizeNarratorList, parseNarratorCredit } from "./narratorMetadata.js";
 
 export const COLLECTION_STAGING = ".collection-staging";
 const RECEIPT = ".audioshelf-collection-receipt";
@@ -664,7 +665,29 @@ export class CollectionReview {
       if (candidate?.series && candidate.seriesNumber !== undefined) {
         metadata.series = [{ name: candidate.series, sequence: candidate.seriesNumber }];
       }
-      if (candidate?.narrator && (candidate.narratorFromName || !metadata.narrator)) metadata.narrator = candidate.narrator;
+      const existingNarrators = normalizeNarratorList(metadata.narrators);
+      const legacyNarrators = normalizeNarratorList(metadata.narrator);
+      const descriptionNarrators = parseNarratorCredit(metadata.description);
+      const candidateNarrators = normalizeNarratorList(candidate?.narrator);
+      const resolvedNarrators =
+        candidate?.narratorFromName && candidateNarrators.length > 0
+          ? candidateNarrators
+          : existingNarrators.length > 0
+            ? existingNarrators
+            : legacyNarrators.length > 0
+              ? legacyNarrators
+              : candidateNarrators.length > 0
+                ? candidateNarrators
+                : descriptionNarrators ?? [];
+      if (resolvedNarrators.length > 0) {
+        metadata.narrators = resolvedNarrators;
+      }
+      if ("narrator" in metadata) {
+        delete metadata.narrator;
+      }
+      if (descriptionNarrators) {
+        metadata.description = null;
+      }
       await fs.writeFile(sidecar, JSON.stringify({ ...metadata, title: group.title, authors: [group.author] }, null, 2));
       for (const filename of [...group.files, ...(candidate?.extras ?? [])]) {
         const file = files.get(filename)!;
