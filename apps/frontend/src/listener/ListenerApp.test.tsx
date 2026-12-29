@@ -68,6 +68,38 @@ it('searches Scout explicitly, renders the ranking reason and binds a vote and u
   expect(element.querySelector('input[name=password]')).toBeTruthy();
 });
 
+it('shows the source of an inherited vote and refreshes the shelf when it is removed in Scout', async () => {
+  let resolveForget!: (res: Response) => void;
+  const pending = new Promise<Response>(resolve => { resolveForget = resolve; });
+  const inherited = { ...shelf, books: [{ ...shelf.books[0], verdict: 'accepted', fromScout: true }] };
+  const refreshed = { ...shelf, slateId: 'refreshed' };
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(inherited))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json([{ slateId: 'scout', providerId: 4, title: 'Seaside', author: 'Leaf', verdict: 'accepted' }]))
+    .mockImplementationOnce(() => pending)
+    .mockResolvedValueOnce(Response.json(refreshed));
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(b => b.textContent === label)!.click());
+  await click('Library');
+  expect(element.textContent).toContain('Liked in Scout');
+  const liked = () => element.querySelector('button[aria-label^="More like this"]')!.getAttribute('aria-pressed');
+  expect(liked()).toBe('true');
+  await click('Scout');
+  await click('My Scout votes');
+  await click('Remove like');
+  await click('Library');
+  expect(element.textContent).toContain('My Scout votes');
+  expect(mock).toHaveBeenCalledTimes(4);
+  await act(async () => resolveForget(Response.json([])));
+  expect(mock.mock.calls[4]![0]).toBe('/api/listener/refresh');
+  expect(new Headers(mock.mock.calls[4]![1]!.headers).get('x-listener-binding')).toBe('first');
+  expect(element.textContent).toContain('no active Scout votes');
+  await click('Library');
+  expect(element.textContent).not.toContain('Liked in Scout');
+  expect(liked()).toBe('false');
+});
+
 it('restores an earlier rejection from My Scout votes without submitting a new search', async () => {
   const ref = { slateId: 'old', providerId: 3 };
   const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))

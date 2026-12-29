@@ -6,7 +6,9 @@
 deployed on Dockhand at `810fa11`. The NAS library mapping is fixed and health
 checks pass. Next, run the [two-account checks](AudioShelf-recommendation-review.md#first-release-test)
 and prepare the ten-query offline baseline. Human ranking judgments are pending.
-See the roadmap for remaining work on imported votes and natural-language search.
+Local branch `codex/scout-library-votes` adds [vote handoff](abs-listener-profiles.md#when-a-scout-title-joins-your-library)
+for unique visible imports. Verify it with two real accounts after rollout.
+Natural-language Scout search remains open.
 
 ## Narrated collection intake — 2026-12-14
 

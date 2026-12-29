@@ -62,7 +62,7 @@ async function setup() {
     if (path === '/api/libraries/lib/items') {
       if (flags.fail) return new Response(null, { status: 500 });
       const page = Number(new URL(String(url)).searchParams.get('page'));
-      const visible = a ? ids.slice(0, -1) : ids;
+      const visible = a ? ids.slice(0, -1) : [...ids];
       if (flags.extra) visible.push('unmirrored');
       return Response.json({ page, total: visible.length,
         results: visible.slice(page * 4, page * 4 + 4).map(id => ({ id })) });
@@ -106,6 +106,72 @@ async function setup() {
 const item = (collectionId: number, collectionName: string, artistName: string, primaryGenreName = 'Mystery') => ({
   wrapperType: 'audiobook', collectionId, collectionName, artistName, primaryGenreName,
   trackTimeMillis: 28_800_000, collectionExplicitness: 'notExplicit',
+});
+
+it('carries a private Scout vote onto an imported work once, respects local choices and follows access', async () => {
+  const { login, post, catalog, db, flags } = await setup();
+  const a = await login('a');
+  const b = await login('b');
+  const send = (user: typeof a, path: string, body = {}) => post(path, user.key, body, user.shelf.binding);
+  const shelf = async (user: typeof a, path = 'sync') => (await send(user, path)).json();
+  const search = async (user: typeof a) => (await send(user, 'scout', { query: 'harbor' })).json();
+  const imported = 'unmirrored';
+  catalog.results = [item(99, 'Hárbor (Unabridged)', 'Reef')];
+  for (const [user, verdict] of [[a, 'rejected'], [b, 'accepted']] as const) {
+    const { slateId } = await search(user);
+    expect((await send(user, 'scout/vote', { slateId, providerId: 99, verdict })).status).toBe(204);
+  }
+  for (const bookId of ['one', 'two', 'three', 'four']) {
+    expect((await b.change({ type: 'vote', bookId, verdict: 'accepted' })).status).toBe(200);
+  }
+  const preferences = { authors: ['Reef'], genres: ['Mystery'], avoid: [], hideFinished: false };
+  await a.change({ type: 'preferences', preferences });
+  db.upsertBook({ ...db.getBook('moon')!, id: imported, title: 'HARBOR', author: 'Reef', genres: ['Fiction'] });
+  db.upsertBookEmbedding({ bookId: imported, model: 'test', cardHash: 'import', vector: new Float32Array([0, 1]) });
+  // The book exists in the shared mirror but neither account can see it yet.
+  expect((await shelf(b)).taste).toMatchObject({ available: false, liked: 4 });
+  expect((await search(b)).results[0]).toMatchObject({ providerId: 99, verdict: 'accepted' });
+
+  flags.extra = true;
+  const hidden = await shelf(a);
+  expect(hidden.books).toContainEqual(expect.objectContaining({ id: imported, verdict: 'rejected', fromScout: true }));
+  expect(hidden.recommendations).not.toContainEqual(expect.objectContaining({ id: imported }));
+  expect(hidden.preferences).toEqual(preferences);
+  for (let i = 0; i < 2; i++) {
+    const s = await shelf(b);
+    expect(s.books).toContainEqual(expect.objectContaining({ id: imported, verdict: 'accepted', fromScout: true }));
+    expect(s.taste).toMatchObject({ available: true, liked: 5, positives: 5 });
+  }
+  expect((await search(b)).results).toEqual([]);
+  catalog.results = [item(100, 'West', 'Wave'), item(101, 'East', 'Reef')];
+  expect((await search(b)).results[0]).toMatchObject({ providerId: 101, reason: 'You liked this author' });
+  // Keep the original Scout genre despite ABS only supplying a broad label.
+  catalog.results = [item(102, 'Valley', 'Wave', 'Fiction'), item(103, 'Ridge', 'Bay')];
+  expect((await search(b)).results[0]).toMatchObject({ providerId: 103, reason: 'You liked books in Mystery' });
+  catalog.results = [item(100, 'West', 'Wave'), item(101, 'East', 'Reef')];
+  const saved = await (await b.change({ type: 'save', bookId: imported, saved: true })).json();
+  expect(saved.books).toContainEqual(expect.objectContaining({ id: imported, fromScout: true, saved: true }));
+
+  flags.extra = false;
+  expect((await shelf(b)).taste).toMatchObject({ available: false, liked: 4 });
+  flags.extra = true;
+  expect((await shelf(b, 'refresh')).taste.liked).toBe(5);
+  const vote = { type: 'vote', bookId: imported, verdict: 'rejected' };
+  const override = await (await b.change(vote)).json();
+  expect(override.books).toContainEqual(expect.objectContaining({ id: imported, verdict: 'rejected', fromScout: false }));
+  expect(override.taste.liked).toBe(4);
+  await b.change({ ...vote, verdict: null });
+  const cleared = await shelf(b);
+  expect(cleared.books).toContainEqual(expect.objectContaining({ id: imported, verdict: null, fromScout: false, saved: true }));
+  expect(cleared.taste.liked).toBe(4);
+  expect((await search(b)).results[0].providerId).toBe(100);
+  const [original] = await (await send(a, 'scout/history')).json();
+  const forgotten = await send(a, 'scout/forget', { slateId: original.slateId, providerId: 99 });
+  expect(await forgotten.json()).toEqual([]);
+  const restored = await shelf(a, 'refresh');
+  expect(restored.recommendations).toContainEqual(expect.objectContaining({ id: imported, reason: 'Favorite author' }));
+  expect(restored.books).toContainEqual(expect.objectContaining({ id: imported, verdict: null, fromScout: false }));
+  expect(db.getRecFeedback()).toEqual([]);
 });
 
 it('reranks the same public catalog privately and ties changes to a real result and listener', async () => {

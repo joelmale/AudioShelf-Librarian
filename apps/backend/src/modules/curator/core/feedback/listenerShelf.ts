@@ -1,6 +1,6 @@
 import type { CuratorDb } from '../db.js';
 import type { Book } from '../types.js';
-import type { ListenerStore } from './listenerStore.js';
+import type { resolveScoutVotes } from './listenerScout.js';
 import { applyImplicitFeedback } from './listeningSignals.js';
 import { listenerTaste } from './tasteProfile.js';
 import { EmbeddingStore } from '../retrieval/embeddings.js';
@@ -10,7 +10,7 @@ const normalize = (term: string) => term.trim().toLowerCase();
 
 // This path has no access to global listening history, chat or saved intents.
 // Filter the catalog before clustering, ranking, counting or serializing.
-export function listenerShelf(db: CuratorDb, state: ReturnType<ListenerStore['read']>,
+export function listenerShelf(db: CuratorDb, state: ReturnType<typeof resolveScoutVotes>,
   books: Book[], model: string, now: number) {
   const { votes, progress, saved, syncedAt, preferences } = state;
   const allowed = new Set(books.map(b => b.id));
@@ -49,7 +49,7 @@ export function listenerShelf(db: CuratorDb, state: ReturnType<ListenerStore['re
     recommendations: ranked.slice(0, 12).map(({ id, reason, score }) => ({ id, reason, score })),
     books: books.map(b => ({
       id: b.id, title: b.title, author: b.author, genres: b.genres,
-      verdict: verdicts.get(b.id) ?? null, saved: saved.has(b.id),
+      verdict: verdicts.get(b.id) ?? null, fromScout: state.fromScout.has(b.id), saved: saved.has(b.id),
       finished: playback.get(b.id)?.isFinished ?? false, progress: playback.get(b.id)?.progress ?? 0,
     })),
   };

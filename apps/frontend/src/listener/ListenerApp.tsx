@@ -5,7 +5,7 @@ import './listener.css';
 type Preferences = { genres: string[]; authors: string[]; avoid: string[]; hideFinished: boolean };
 type Book = {
   id: string; title: string; author: string | null; genres: string[];
-  saved: boolean; verdict: 'accepted' | 'rejected' | null; finished: boolean; progress: number;
+  saved: boolean; fromScout: boolean; verdict: 'accepted' | 'rejected' | null; finished: boolean; progress: number;
 };
 type Shelf = {
   binding: string; username: string; preferences: Preferences; syncedAt: number;
@@ -65,7 +65,11 @@ type ScoutBook = {
 type ScoutList = { slateId: string; results: ScoutBook[]; missingRuntimes: boolean };
 type ScoutChoice = Pick<ScoutBook, 'title' | 'author' | 'providerId' | 'verdict'> & { slateId: string };
 
-function Scout({ binding, denied }: { binding: string; denied: (status: number) => void }) {
+type ForgetVote = (body: object) => Promise<Response>;
+
+function Scout({ binding, denied, forget }: {
+  binding: string; denied: (status: number) => void; forget: ForgetVote;
+}) {
   const [history, setHistory] = useState<ScoutChoice[] | null>(null);
   const [list, setList] = useState<ScoutList | null>(null);
   const [busy, setBusy] = useState(false);
@@ -81,7 +85,7 @@ function Scout({ binding, denied }: { binding: string; denied: (status: number) 
     if (path === 'scout') setHistory(null);
     if (!vote) setList(null);
     try {
-      const res = await post(path, body, binding);
+      const res = path === 'scout/forget' ? await forget(body) : await post(path, body, binding);
       if (seq !== current.current) return;
       if (res.status === 401 || res.status === 403) { denied(res.status); return; }
       if (res.status === 429) { setError('Too many searches. Try again in a minute.'); return; }
@@ -130,6 +134,7 @@ function Scout({ binding, denied }: { binding: string; denied: (status: number) 
     {error && <p role="alert">{error}</p>}
     {history && <section>
       <h2>My Scout votes</h2>
+      <p>Votes follow matching books into your library. Changing or clearing a vote in Library takes priority.</p>
       {!history.length && <p>You have no active Scout votes.</p>}
       <div className="ls-grid">{history.map(({ slateId, providerId, title, author, verdict }) =>
         <article key={providerId} className="ls-panel">
@@ -165,7 +170,8 @@ function Scout({ binding, denied }: { binding: string; denied: (status: number) 
   </fieldset>;
 }
 
-function Collection({ shelf, change, shown, denied }: {
+function Collection({ shelf, change, shown, denied, forget }: {
+  forget: ForgetVote;
   denied: (status: number) => void;
   shelf: Shelf; change: (value: object) => void; shown: (slateId: string, binding: string) => void;
 }) {
@@ -193,7 +199,7 @@ function Collection({ shelf, change, shown, denied }: {
       <button key={name} aria-pressed={name === tab} onClick={() => {
         setTab(name); setSearch(''); setLimit(24);
       }}>{name}</button>)}</nav>
-    {tab === 'Scout' ? <Scout key={slateId} binding={binding} denied={denied} /> : <>
+    {tab === 'Scout' ? <Scout key={shelf.syncedAt} binding={binding} denied={denied} forget={forget} /> : <>
     {!picks && <input aria-label="Search books" type="search" placeholder="Search title, author or genre"
       value={search} onChange={e => { setSearch(e.target.value); setLimit(24); }} />}
     {!list.length && <p>{tab === 'Saved' ? 'Use the bookmark on a book to save it here.'
@@ -202,6 +208,7 @@ function Collection({ shelf, change, shown, denied }: {
       <article className="ls-panel" key={book.id}>
         <small>{book.finished ? 'Finished' : book.progress ? Math.round(book.progress * 100) + '% played' : reason}</small>
         <h2>{book.title}</h2>
+        {book.fromScout && <small>{book.verdict === 'accepted' ? 'Liked in Scout' : 'Hidden from picks in Scout'}</small>}
         <p>{book.author}</p><small>{book.genres.slice(0, 3).join(' · ')}</small>
         <div className="ls-tools">
           {(['accepted', 'rejected'] as const).map(verdict => {
@@ -307,6 +314,22 @@ export default function ListenerApp() {
     }
   }, [clear, replaceShelf]);
 
+  // The parent owns the mutation so a tab change can't drop a pending
+  // update. A sign-out or account change invalidates its generation.
+  async function forgetVote(body: object, source: Shelf) {
+    const seq = ++generation.current;
+    setBusy(true);
+    try {
+      const response = await post('scout/forget', body, source.binding);
+      if (seq === generation.current && response.ok && source.books.some(book => book.fromScout)) {
+        await send('refresh', {}, source.binding);
+      }
+      return response;
+    } finally {
+      if (seq === generation.current) setBusy(false);
+    }
+  }
+
   useEffect(() => {
     if (!started.current) { started.current = true; void send('open'); }
     const events = typeof BroadcastChannel === 'function' ? new BroadcastChannel('audioshelf-listener') : null;
@@ -350,7 +373,7 @@ export default function ListenerApp() {
         </div>
       </section>
       {editing ? <PreferencesForm initial={shelf.preferences} save={preferences => send('change', { type: 'preferences', preferences }, shelf.binding)} />
-        : <Collection shelf={shelf} shown={shown} denied={status => {
+        : <Collection shelf={shelf} shown={shown} forget={body => forgetVote(body, shelf)} denied={status => {
           clear();
           setUnconfirmed(status !== 401);
           setError(status === 401 ? 'Please sign in again.' : 'Your library access changed. Please try again.');

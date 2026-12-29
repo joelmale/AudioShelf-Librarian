@@ -155,15 +155,19 @@ export class ListenerStore {
       + snapshots.filter(p => visible.has(p.book) && !allowed.has(p.book)).length;
     const sync = { matched: progress.length, unmatched };
     const choices = this.db.prepare('SELECT * FROM listener_choices WHERE listener=?')
-      .all(this.id) as { book: string; verdict: 'accepted' | 'rejected' | null; voted_at: number; saved: number }[];
+      .all(this.id) as { book: string; verdict: 'accepted' | 'rejected' | null; voted_at: number | null; saved: number }[];
     const votes: RecFeedback[] = [];
     const saved = new Set<string>();
+    const decided = new Set<string>();
     for (const c of choices) {
       if (!allowed.has(c.book)) continue;
       if (c.saved) saved.add(c.book);
+      // Bookmark-only rows have no vote timestamp. Clearing a vote does.
+      if (c.voted_at === null) continue;
+      decided.add(c.book);
       if (c.verdict) votes.push({ id: votes.length, bookId: c.book, verdict: c.verdict, createdAt: c.voted_at,
         source: 'explicit', externalKey: null, queryText: '', weight: 1 });
     }
-    return { preferences, progress, votes, saved, sync, syncedAt: row.synced_at };
+    return { preferences, progress, votes, saved, decided, sync, syncedAt: row.synced_at };
   }
 }

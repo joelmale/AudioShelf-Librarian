@@ -30,15 +30,48 @@ function workKey(title: string, author: string | null) {
   return externalBookKey(title, author);
 }
 
+// The catalog key folds Latin accents but drops other scripts. Don't transfer
+// a vote if e.g. two unrelated titles would both reduce to just "volume 1".
+function losesLetters(text: string) {
+  return /[\p{L}\p{N}]/u.test(text.normalize('NFKD').replace(/[\p{Script=Latin}0-9]/gu, ''));
+}
+
+// A Scout vote stays on its original list. Resolve it against this listener's
+// current visible snapshot so undo, metadata corrections and revocation take
+// effect without copying rows or resetting the vote's age.
+export function resolveScoutVotes(books: ReadonlyArray<Pick<Book, 'id' | 'title' | 'author'>>,
+  state: ReturnType<ListenerStore['read']>, scout: ScoutVote[]) {
+  const votes = [...state.votes];
+  const fromScout = new Set<string>();
+  const owned = new Map<string, string | null>();
+  const overridden = new Set<string>();
+  for (const book of books) {
+    const key = workKey(book.title, book.author);
+    if (!key) continue;
+    const ambiguous = owned.has(key) || losesLetters(book.title) || losesLetters(book.author ?? '');
+    owned.set(key, ambiguous ? null : book.id);
+    if (state.decided.has(book.id)) overridden.add(key);
+  }
+  const active = scout.filter(vote => !overridden.has(vote.work));
+  for (const vote of active) {
+    const bookId = owned.get(vote.work);
+    // Never guess between editions or override a local decision, even an undo.
+    if (!bookId || losesLetters(vote.title) || losesLetters(vote.author)) continue;
+    votes.push({ id: votes.length, bookId, verdict: vote.verdict, createdAt: vote.votedAt,
+      source: 'explicit', externalKey: null, queryText: '', weight: 1 });
+    fromScout.add(bookId);
+  }
+  return { ...state, votes, fromScout, owned, scout: active };
+}
+
 // Use only visible library metadata and this listener's current choices.
 // External titles have no library vectors. Match known attributes directly.
-export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType<ListenerStore['read']>,
-  votes: ScoutVote[], maxHours: number | undefined, now: number): ScoutPick[] {
-  const { preferences, progress } = state;
+export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType<typeof resolveScoutVotes>,
+  maxHours: number | undefined, now: number): ScoutPick[] {
+  const { preferences, progress, owned, scout: votes } = state;
   const authors = new Set(preferences.authors.map(term));
   const genres = new Set(preferences.genres.map(term));
   const avoid = new Set(preferences.avoid.map(term));
-  const owned = new Set(books.map(b => workKey(b.title, b.author)));
   const unknownAuthors = new Set(books.filter(b => !b.author?.trim()).map(b => normalizeForMatching(b.title)));
   const explicit = new Map(state.votes.map(v => [v.bookId, v.verdict]));
   const playback = new Map(progress.map(p => [p.bookId, p]));
@@ -50,6 +83,9 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
     for (const label of new Set(labels.map(term))) genreVotes.set(label, (genreVotes.get(label) ?? 0) + weight);
   }
   for (const book of books) {
+    // Scout retains the original author and genre, even if ABS uses different
+    // labels. The library projection is for the shelf, never a second vote.
+    if (state.fromScout.has(book.id)) continue;
     const vote = explicit.get(book.id);
     const row = playback.get(book.id);
     if (vote) learn(book.author, book.genres, vote === 'accepted' ? 1 : -1);
@@ -58,8 +94,7 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
     }
   }
   for (const vote of votes) {
-    // Once imported, use the library's feedback for this work only.
-    if (!owned.has(vote.work)) learn(vote.author, vote.genre ? [vote.genre] : [], vote.verdict === 'accepted' ? 1 : -1);
+    learn(vote.author, vote.genre ? [vote.genre] : [], vote.verdict === 'accepted' ? 1 : -1);
   }
 
   const seen = new Set<number>();

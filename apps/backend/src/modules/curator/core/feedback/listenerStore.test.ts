@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { resolveScoutVotes } from './listenerScout.js';
 import { ListenerStore, listenerSchema } from './listenerStore.js';
 
 let db: Database.Database;
@@ -29,6 +30,45 @@ it('keeps the voted Scout list, its server rank and score, and only one active v
   expect(db.prepare('SELECT rank, score, verdict FROM listener_scout_picks WHERE slate=? ORDER BY rank')
     .all(first.slateId)).toEqual([{ rank: 0, score: 0.96, verdict: null }, { rank: 1, score: 0.96, verdict: 'rejected' }]);
   expect(a.scout.vote(first.slateId, 44, null, 100_000_000)).toBe(false);
+});
+
+it('applies one active Scout choice with its original date only to a unique visible title and author', () => {
+  const pick = { providerId: 87, work: 'ext:moon|rene', title: 'Moon', author: 'René', genre: 'Sci-Fi',
+    score: 0.8, durationSeconds: null, reason: 'Catalog match', verdict: null };
+  const first = a.scout.issue([pick], 10);
+  const second = a.scout.issue([{ ...pick, providerId: 88 }], 11);
+  expect(a.scout.vote(second.slateId, 88, 'accepted', 12)).toBe(true);
+  expect(a.scout.vote(first.slateId, 87, null, 13)).toBe(false);
+  const book = { id: 'moon', title: 'Moon (Unabridged)', author: 'Rene' };
+  const match = (books: Array<{ id: string; title: string; author: string | null }>) =>
+    resolveScoutVotes(books, a.read(all), a.scout.votes()).votes;
+  expect(match([{ ...book, author: null }])).toEqual([]);
+  expect(match([{ ...book, author: 'Other' }])).toEqual([]);
+  expect(match([{ ...book, title: 'Moon II' }])).toEqual([]);
+  expect(match([{ ...book, title: 'Moon 月' }])).toEqual([]);
+  expect(match([{ ...book, author: 'Rene 李' }])).toEqual([]);
+  expect(match([book, { ...book, id: 'garden' }])).toEqual([]);
+  expect(match([book, { ...book, id: 'garden', author: 'Other' }])).toEqual([
+    expect.objectContaining({ bookId: 'moon', createdAt: 12, source: 'explicit', verdict: 'accepted' }),
+  ]);
+  expect(a.read(all).votes).toEqual([]);
+  a.change({ type: 'vote', bookId: 'moon', verdict: 'rejected' }, 14);
+  a.scout.forget(second.slateId, 88);
+  expect(match([book])).toEqual([expect.objectContaining({ bookId: 'moon', verdict: 'rejected', createdAt: 14 })]);
+});
+
+it.each(['forget', 'undo'])('blocks delayed votes from earlier lists after %s', method => {
+  const pick = { providerId: 44, work: 'ext:tide|bay', title: 'Tide', author: 'Bay', genre: 'Mystery',
+    score: 0.96, durationSeconds: null, reason: 'Catalog match', verdict: null };
+  const stale = a.scout.issue([pick], 1);
+  const current = a.scout.issue([{ ...pick, providerId: 55 }], 2);
+  expect(a.scout.vote(current.slateId, 55, 'accepted', 3)).toBe(true);
+  if (method === 'forget') a.scout.forget(current.slateId, 55);
+  else expect(a.scout.vote(current.slateId, 55, null, 4)).toBe(true);
+  expect(a.scout.vote(stale.slateId, 44, 'accepted', 5)).toBe(false);
+  expect(a.scout.votes()).toEqual([]);
+  const fresh = a.scout.issue([pick], 6);
+  expect(a.scout.vote(fresh.slateId, 44, 'accepted', 7)).toBe(true);
 });
 
 function trace(slate: string) {

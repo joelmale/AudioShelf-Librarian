@@ -9,7 +9,8 @@
 | ABS sign-in and private profiles | Deployed | Listener mode is enabled. Local ABS sign-in, permission-filtered shelves, preferences, bookmarks and votes are available. Progress syncs on sign-in, page load and manual Sync. |
 | 1. Listener readiness and baseline | Partly complete | The shelf shows sync coverage and separates likes from listening signals. Five distinct positive books with embeddings activate the shelf profile. The ten-query baseline and a preview before import remain open. |
 | 2. Feedback on library picks | Deployed | [Listener feedback](https://github.com/joelmale/AudioShelf-Librarian/commit/cdf06d13efae4194feb8d56be6d532b69622c5cb) ties votes on For you picks to the displayed rank and score. Explicit votes outweigh playback. Bookmarks are independent. |
-| 2. Personalized external discovery | Deployed for keyword search | [Listener Scout](abs-listener-profiles.md#listener-scout) reranks Apple Books matches locally. Listeners can hide and restore titles. Scout filters out titles once they appear in the listener’s library. Carrying its vote into the library remains open. |
+| 2. Personalized external discovery | Deployed for keyword search | [Listener Scout](abs-listener-profiles.md#listener-scout) reranks Apple Books matches locally. Listeners can hide and restore titles. Scout filters out titles once they appear in the listener’s library. See the vote handoff below. |
+| 2. Scout votes on imported titles | Implemented locally | [Vote handoff](abs-listener-profiles.md#when-a-scout-title-joins-your-library) on `codex/scout-library-votes` applies to unique visible matches. Two-account verification on a live server is pending. |
 | 3. Natural-language requests and audiobook ranking | Planned for listeners | Scout supports a separate maximum runtime. Interpreting style, mood, exclusions and follow-ups, plus narrator and series-aware ranking, remains open. |
 | Private Desk conversations and scheduled sync | Planned | Keep scheduled imports opt-in. Validate account isolation before enabling background sync or tuning ranking weights. |
 
@@ -64,6 +65,7 @@ The [listener API tests](../apps/backend/src/modules/curator/api/listener.test.t
 - [ ] **Progress** — Finish one shared book on account A and pause at 20% on B. Sync twice on each. Confirm the two snapshots remain separate and the positive count stays stable.
 - [ ] **Library feedback** — Vote in opposite directions on the same book and bookmark it on A only. Confirm each account retains its own choices after signing out and back in. Check the displayed reasons and profile counts.
 - [ ] **Scout feedback** — Search the same keywords on both accounts. Hide a shared result on A and repeat the search. Check B can still see it. Restore it on A through My Scout votes. Use a fixed candidate pool for exact rank comparisons.
+- [ ] **Imported votes** — Like a Scout result on A and hide it on B. Once it appears in both libraries, sync twice and check that A gets one like and B gets no pick. Clear A’s vote in Library, then remove B’s vote from Scout. Confirm each change affects only its owner.
 - [ ] **Access changes** — Check a restricted library item stays out of the other account’s shelf and profile. Confirm the server rejects direct attempts to use another account’s history, saved choices or list IDs. Revoke access and try a stale action. Switch accounts in one browser and check the previous shelf clears. Confirm a disabled account loses access.
 - [ ] **Operator boundary** — Check that ordinary listeners cannot access management, event sockets or MCP. Verify authenticated operator access in a separately configured administrator session.
 
@@ -109,7 +111,9 @@ These observations describe the shared operator flows at `6ffd4ec`. The deployed
 
 **Regression checks** — Verify rank attribution, duplicate suppression and per-listener vote changes with fixed candidates. Keep negative weights proportional and clear inferred abandonment when playback resumes. Explain which evidence changed the result.
 
-**Remaining** — Reconcile a Scout vote with a later import exactly once. Check duplicate editions, preserve the distinction between saving for later and disliking, and measure whether the order improves on the same candidates. The shared operator Scout flow is unchanged.
+**Implemented on the feature branch** — The listener shelf resolves a Scout vote against one visible normalized title and author. It keeps the original vote date, ignores ambiguous matches and respects Library overrides. Automated tests cover repeated syncs, separate listeners, undo and independent bookmarks.
+
+**Remaining** — Verify the handoff with two live accounts and measure whether the order improves on the same candidates. The shared operator Scout flow is unchanged.
 
 **Done when** a recorded vote joins to the correct displayed rank, the next list changes predictably on a fixed test pool, Later has no dislike effect, and a hard exclusion always wins over taste.
 
