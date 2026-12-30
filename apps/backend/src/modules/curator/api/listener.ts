@@ -3,6 +3,7 @@ import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
 import { ListenerSessions, credentials, lifetime, SignInRequired } from '../../../security/listenerSessions.js';
 import { changeSchema } from '../core/feedback/listenerStore.js';
+import { buildGenreAliasLookup } from '../core/feedback/genreMatching.js';
 import { listenerShelf } from '../core/feedback/listenerShelf.js';
 import { rankScout, resolveScoutVotes, scoutSearch, scoutVote } from '../core/feedback/listenerScout.js';
 import { searchScoutCatalog } from '../core/externalAudiobookLookup.js';
@@ -83,7 +84,7 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     const store = db.listener(server, user);
     const state = resolveScoutVotes(books, store.read(new Set(books.map(b => b.id)), visible), store.scout.votes());
     const now = Date.now();
-    const picks = rankScout(catalog, books, state, input.maxHours, now);
+    const picks = rankScout(catalog, books, state, input.maxHours, now, buildGenreAliasLookup(db));
     res.json({ ...store.scout.issue(picks, now),
       missingRuntimes: input.maxHours !== undefined && catalog.some(b => b.durationSeconds === null) });
   });

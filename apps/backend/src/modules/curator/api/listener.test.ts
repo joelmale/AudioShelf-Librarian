@@ -482,3 +482,53 @@ it('blocks legacy global API and MCP middleware even when OIDC is off', async ()
   expect(sendStatus).toHaveBeenCalledWith(403);
   expect(next).not.toHaveBeenCalled();
 });
+
+it('normalizes genre synonyms, colloquial terms, compounds, curator tags and aliases across shelf and Scout', async () => {
+  const { login, post, catalog, db } = await setup();
+  // Add a custom curator alias and book tags on visible and restricted books.
+  db.upsertTagAlias('eerie-fiction', 'horror', 'genre');
+  db.replaceBookTags('garden', [
+    { tag: 'cosmic-horror', category: 'genre', confidence: 0.9, source: 'vocab' },
+  ], 1000);
+  db.replaceBookTags('restricted', [
+    { tag: 'hard-sci-fi', category: 'genre', confidence: 0.95, source: 'vocab' },
+  ], 1000);
+  db.upsertBook({ ...db.getBook('moon')!, genres: ['Sci-Fi & Fantasy'] });
+
+  const a = await login('a');
+  const preferSciFi = await (await a.change({
+    type: 'preferences',
+    preferences: { genres: ['Science Fiction'], authors: [], avoid: [], hideFinished: false },
+  })).json();
+  expect(preferSciFi.recommendations[0]).toMatchObject({ id: 'moon', reason: 'Matches Sci-Fi & Fantasy' });
+
+  // Colloquial preference 'Scary' matches curator genre tag 'cosmic-horror' on visible book 'garden'
+  const preferScary = await (await a.change({
+    type: 'preferences',
+    preferences: { genres: ['Scary'], authors: [], avoid: [], hideFinished: false },
+  })).json();
+  expect(preferScary.recommendations[0]).toMatchObject({ id: 'garden', reason: 'Matches Horror' });
+
+  // Avoid 'eerie-fiction' (custom DB alias -> horror) excludes 'garden' on shelf
+  const avoidEerie = await (await a.change({
+    type: 'preferences',
+    preferences: { genres: ['Science Fiction'], authors: [], avoid: ['eerie-fiction'], hideFinished: false },
+  })).json();
+  expect(avoidEerie.recommendations.map((r: { id: string }) => r.id)).not.toContain('garden');
+  expect(JSON.stringify(avoidEerie)).not.toContain('restricted');
+
+  // Scout matches Science Fiction preference against 'Sci-Fi & Fantasy' and avoids 'Horror' when avoiding 'Scary'
+  await a.change({
+    type: 'preferences',
+    preferences: { genres: ['Science Fiction'], authors: [], avoid: ['Scary'], hideFinished: false },
+  });
+  catalog.results = [
+    item(201, 'Quiet Woods', 'Wave', 'Fiction'),
+    item(202, 'Haunted Manor', 'Wave', 'Horror'),
+    item(203, 'Star Bridge', 'Wave', 'Sci-Fi & Fantasy'),
+  ];
+  const scoutRes = await post('scout', a.key, { query: 'star' }, a.shelf.binding);
+  const { results } = await scoutRes.json();
+  expect(results.map((r: { providerId: number }) => r.providerId)).toEqual([203, 201]);
+  expect(results[0]).toMatchObject({ providerId: 203, reason: 'Matches Sci-Fi & Fantasy' });
+});

@@ -3385,6 +3385,17 @@ export class CuratorDb {
     return row ? mapTagAlias(row) : null;
   }
 
+  getTagAliases(category?: TagCategory): TagAlias[] {
+    const rows = category
+      ? (this.db
+          .prepare('SELECT * FROM tag_aliases WHERE category = ? ORDER BY alias')
+          .all(category) as TagAliasRow[])
+      : (this.db
+          .prepare('SELECT * FROM tag_aliases ORDER BY category, alias')
+          .all() as TagAliasRow[]);
+    return rows.map(mapTagAlias);
+  }
+
   /** Vocabulary terms, optionally restricted to `statuses`, ordered by category then term. */
   getVocabTerms(statuses?: VocabTermStatus[]): VocabTerm[] {
     if (statuses && statuses.length > 0) {
