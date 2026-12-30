@@ -532,3 +532,81 @@ it('normalizes genre synonyms, colloquial terms, compounds, curator tags and ali
   expect(results.map((r: { providerId: number }) => r.providerId)).toEqual([203, 201]);
   expect(results[0]).toMatchObject({ providerId: 203, reason: 'Matches Sci-Fi & Fantasy' });
 });
+
+it('verifies Describe constraints on the returned catalog before votes or personalization', async () => {
+  const { login, post, catalog } = await setup();
+  const a = await login('a');
+  const search = (query: string, extra = {}) =>
+    post('scout', a.key, { mode: 'describe', query, ...extra }, a.shelf.binding);
+  catalog.results = [
+    item(1, 'Favorite', 'Leaf'), item(2, 'Valid', 'John Grisham'),
+    { ...item(3, 'Unknown', 'John Grisham'), trackTimeMillis: undefined },
+    { ...item(4, 'Boundary', 'John Grisham'), trackTimeMillis: 36_000_000 },
+    item(5, 'Wrong name', 'John Grisham Jr'),
+  ];
+  const response = await search('By John Grisham, under ten hours');
+  expect(response.status).toBe(200);
+  const slate = await response.json();
+  expect(slate.results).toEqual([expect.objectContaining({ providerId: 2 })]);
+  expect(slate.interpretation).toEqual(['By John Grisham', 'Under 10 hours']);
+  expect(catalog.calls.map(c => c.url.searchParams.get('term'))).toEqual(['John Grisham']);
+  expect((await post('scout/vote', a.key, {
+    slateId: slate.slateId, verdict: 'accepted', providerId: 1,
+  }, a.shelf.binding)).status).toBe(404);
+  const inclusive = await (await search('By John Grisham, at most 10 hours')).json();
+  expect(inclusive.results.map((r: { providerId: number }) => r.providerId)).toEqual([2, 4]);
+});
+
+it('isolates explicit refinements and drops excluded and unknown genres without changing preferences', async () => {
+  const { login, post, catalog } = await setup();
+  const a = await login('a');
+  const b = await login('b');
+  const body = { mode: 'describe', query: 'Make it lighter, still no horror',
+    previous: [{ query: 'Gritty mystery, no romance under 9 hours' }] };
+  catalog.results = [
+    item(1, 'Haunted', 'Leaf', 'Gothic Horror'), item(2, 'Safe', 'Reef'),
+    item(3, 'Romantic', 'Sea', 'Romance'), { ...item(4, 'Unknown', 'Sky'), primaryGenreName: undefined },
+    { ...item(5, 'Too long', 'Hawk'), trackTimeMillis: 36_000_000 },
+  ];
+  const result = await (await post('scout', a.key, body, a.shelf.binding)).json();
+  expect(result.results).toEqual([expect.objectContaining({ providerId: 2 })]);
+  expect(catalog.calls.map(c => c.url.searchParams.get('term'))).toEqual(['lighthearted mystery', 'mystery']);
+  expect((await (await post('refresh', a.key, {}, a.shelf.binding)).json()).preferences).toEqual(a.shelf.preferences);
+  for (const user of [a, b]) {
+    const fresh = await post('scout', user.key, { mode: 'describe', query: 'mystery' }, user.shelf.binding);
+    expect((await fresh.json()).results).toHaveLength(5);
+  }
+});
+
+it('rejects unsupported descriptions and invalid history before any catalog request', async () => {
+  const { login, post, catalog } = await setup();
+  const a = await login('a');
+  const body = { mode: 'describe', query: 'A book narrated by Jane' };
+  const response = await post('scout', a.key, body, a.shelf.binding);
+  expect(response.status).toBe(422);
+  expect(await response.json()).toHaveProperty('clarification');
+  expect((await post('scout', a.key, body, 'stale')).status).toBe(401);
+  for (const previous of [Array(4).fill({ query: 'mystery' }), [{ query: 'x', user: 'b' }]]) {
+    expect((await post('scout', a.key, { ...body, previous }, a.shelf.binding)).status).toBe(400);
+  }
+  expect(catalog.calls).toHaveLength(0);
+});
+
+it('ranks description and reference evidence on a fixed pool and keeps negative terms out of search', async () => {
+  const { login, post, catalog } = await setup();
+  const b = await login('b');
+  const search = async (query: string) => {
+    const res = await post('scout', b.key, { mode: 'describe', query }, b.shelf.binding);
+    expect(res.status).toBe(200);
+    return (await res.json()).results.map((book: { providerId: number }) => book.providerId);
+  };
+  catalog.results = [
+    item(1, 'Night', 'Fox', 'Horror'), item(2, 'Storm', 'Ash', 'Thriller'),
+    item(3, 'The Firm', 'John Grisham', 'Thriller'), item(4, 'Harbor', 'Bay', 'Mystery'),
+    item(5, 'Gritty Streets', 'Wave', 'Mystery'), item(6, 'Rain', 'Shore', 'Romance'),
+  ];
+  expect(await search('A detective story, no horror, romance, or thrillers')).toEqual([4, 5]);
+  expect(catalog.calls.map(c => c.url.searchParams.get('term'))).toEqual(['mystery']);
+  expect(await search('A detective story')).toEqual([4, 5, 1, 2, 3, 6]);
+  expect(await search('A gritty detective novel like John Grisham')).toEqual([5, 2, 3, 4, 1, 6]);
+});

@@ -68,6 +68,152 @@ it('searches Scout explicitly, renders the ranking reason and binds a vote and u
   expect(element.querySelector('input[name=password]')).toBeTruthy();
 });
 
+it('uses descriptions only on request, keeps context after a clarification and starts fresh explicitly', async () => {
+  const scout = { slateId: 'external', results: [], missingRuntimes: false };
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json({ ...scout, interpretation: ['Coastal mystery', 'Exclude horror'] }))
+    .mockResolvedValueOnce(Response.json({ clarification: 'Which author did you mean?' }, { status: 422 }))
+    .mockResolvedValueOnce(Response.json({ ...scout, interpretation: ['Light mystery', 'Exclude horror'] }))
+    .mockResolvedValueOnce(Response.json({ ...scout, interpretation: ['Historical fiction'] }))
+    .mockResolvedValueOnce(Response.json(scout))
+    .mockResolvedValueOnce(Response.json(scout));
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(button => button.textContent === label)!.click());
+  const ask = async (query: string, button: string, hours = '') => {
+    element.querySelector<HTMLInputElement>('[name=query]')!.value = query;
+    element.querySelector<HTMLInputElement>('[name=hours]')!.value = hours;
+    await click(button);
+  };
+  const body = (call: number) => JSON.parse(String(mock.mock.calls[call]![1]!.body));
+  await click('Scout');
+  await click('Describe');
+  expect(mock).toHaveBeenCalledTimes(2);
+  expect(element.textContent).toContain('search terms derived from your description to Apple Books');
+  expect(element.textContent).toContain('Your preferences, votes and listening history stay on this server');
+  const initial = { query: 'A beachy detective novel, no horror', maxHours: 8 };
+  await ask(initial.query, 'Search Scout', '8');
+  expect(mock.mock.calls[2]![0]).toBe('/api/listener/scout');
+  expect(new Headers(mock.mock.calls[2]![1]!.headers).get('x-listener-binding')).toBe('first');
+  expect(body(2)).toEqual({ ...initial, mode: 'describe' });
+  expect(element.querySelector('[aria-label="How Scout interpreted your request"]')!.textContent)
+    .toContain('Exclude horror');
+  expect(element.querySelector<HTMLInputElement>('[name=query]')!.value).toBe('');
+  await ask('By that author', 'Refine results');
+  expect(body(3)).toEqual({ query: 'By that author', mode: 'describe', previous: [initial] });
+  expect(element.querySelector('[role=alert]')!.textContent).toBe('Which author did you mean?');
+  expect(element.textContent).toContain('Coastal mystery');
+  element.querySelector<HTMLInputElement>('[name=query]')!.value = 'Make it lighter';
+  const form = element.querySelector('form')!;
+  expect(form.querySelector('button[type=submit]')!.textContent).toBe('Refine results');
+  await act(async () => form.requestSubmit());
+  expect(body(4)).toEqual({ query: 'Make it lighter', mode: 'describe', previous: [initial] });
+  expect(element.textContent).toContain('Light mystery');
+  expect(element.querySelector('[role=alert]')).toBeNull();
+  await ask('Historical fiction', 'Start new search');
+  expect(body(5)).toEqual({ query: 'Historical fiction', mode: 'describe' });
+  expect(element.textContent).not.toContain('Exclude horror');
+  await click('Keywords');
+  await ask('Le Guin', 'Search Scout');
+  expect(body(6)).toEqual({ query: 'Le Guin' });
+  await click('Describe');
+  await ask('A space opera', 'Search Scout');
+  expect(body(7)).toEqual({ query: 'A space opera', mode: 'describe' });
+});
+
+it('clears the current Scout search when opening My Scout votes', async () => {
+  const scout = { slateId: 'external', results: [], missingRuntimes: false, interpretation: ['Exclude horror'] };
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(scout))
+    .mockResolvedValueOnce(Response.json([]))
+    .mockResolvedValueOnce(Response.json({ ...scout, interpretation: [] }));
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(button => button.textContent === label)!.click());
+  await click('Scout');
+  await click('Describe');
+  const query = element.querySelector<HTMLInputElement>('[name=query]')!;
+  query.value = 'A mystery, no horror';
+  await click('Search Scout');
+  await click('My Scout votes');
+  expect(element.textContent).not.toContain('Exclude horror');
+  expect(element.textContent).not.toContain('Refine results');
+  query.value = 'A fantasy novel';
+  await act(async () => element.querySelector('form')!.requestSubmit());
+  expect(JSON.parse(String(mock.mock.calls.at(-1)![1]!.body)))
+    .toEqual({ query: 'A fantasy novel', mode: 'describe' });
+});
+
+it('clears a pending Scout refinement when the account changes', async () => {
+  let finishRefinement!: (res: Response) => void;
+  const refinement = new Promise<Response>(resolve => { finishRefinement = resolve; });
+  const scout = { slateId: 'external', results: [], missingRuntimes: false };
+  const next = { ...shelf, username: 'Lee', binding: 'second' };
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json({ ...scout, interpretation: ['Private first request'] }))
+    .mockImplementationOnce(() => refinement)
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(next))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(scout));
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(button => button.textContent === label)!.click());
+  const ask = async (query: string, button: string) => {
+    element.querySelector<HTMLInputElement>('[name=query]')!.value = query;
+    await click(button);
+  };
+  await click('Scout');
+  await click('Describe');
+  await ask('Sam’s mystery', 'Search Scout');
+  await ask('Make it lighter', 'Refine results');
+  await click('Sign out');
+  const login = element.querySelector('form')!;
+  login.querySelector<HTMLInputElement>('[name=username]')!.value = 'Lee';
+  login.querySelector<HTMLInputElement>('[name=password]')!.value = 'fixture';
+  await act(async () => login.requestSubmit());
+  await click('Scout');
+  await click('Describe');
+  await act(async () => finishRefinement(Response.json({ ...scout, interpretation: ['Private late response'] })));
+  expect(element.textContent).toContain('Lee’s shelf');
+  expect(element.textContent).not.toContain('Private');
+  expect(element.textContent).not.toContain('Refine results');
+  await ask('A detective novel', 'Search Scout');
+  const [, init] = mock.mock.calls.at(-1)!;
+  expect(new Headers(init!.headers).get('x-listener-binding')).toBe('second');
+  expect(JSON.parse(String(init!.body))).toEqual({ query: 'A detective novel', mode: 'describe' });
+});
+
+it('caps Scout refinements and keeps the full chain of prior turns', async () => {
+  const requests: unknown[] = [];
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockImplementation(async (_, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      return Response.json({ slateId: 'external', results: [], missingRuntimes: false });
+    });
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(button => button.textContent === label)!.click());
+  await click('Scout');
+  await click('Describe');
+  const turns = ['A mystery by the sea', 'Make it lighter', 'Under ten hours', 'No horror'];
+  for (const [index, query] of turns.entries()) {
+    element.querySelector<HTMLInputElement>('[name=query]')!.value = query;
+    await click(index ? 'Refine results' : 'Search Scout');
+  }
+  expect(requests).toEqual(turns.map((query, index) => ({
+    query, mode: 'describe', ...(index ? { previous: turns.slice(0, index).map(query => ({ query })) } : {}),
+  })));
+  expect(mock).toHaveBeenCalledTimes(6);
+  expect(element.textContent).not.toContain('Refine results');
+  expect(element.textContent).toContain('Start new search');
+});
+
 it('shows the source of an inherited vote and refreshes the shelf when it is removed in Scout', async () => {
   let resolveForget!: (res: Response) => void;
   const pending = new Promise<Response>(resolve => { resolveForget = resolve; });

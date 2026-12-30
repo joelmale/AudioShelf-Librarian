@@ -7,7 +7,12 @@ carryover and genre normalization. The [two-account checks](AudioShelf-recommend
 still need real accounts. The [offline evaluation](offline-ranking-evaluation.md)
 passed all ten synthetic cases across seven configurations with no hard-filter
 violations. A private snapshot, matching vectors and human judgments remain
-pending. Ranking weights are unchanged. Next, add natural-language Scout search.
+pending. Shared retrieval weights are unchanged.
+
+Listener Scout now has a locally tested [Describe mode](abs-listener-profiles.md#listener-scout)
+on `codex/scout-natural-language`. Verify the catalog behavior and two-account
+isolation during rollout. Narrator, language, edition and next-volume requests
+still need reliable catalog evidence.
 
 ## Narrated collection intake — 2026-12-14
 

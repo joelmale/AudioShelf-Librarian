@@ -6,6 +6,7 @@ import { changeSchema } from '../core/feedback/listenerStore.js';
 import { buildGenreAliasLookup } from '../core/feedback/genreMatching.js';
 import { listenerShelf } from '../core/feedback/listenerShelf.js';
 import { rankScout, resolveScoutVotes, scoutSearch, scoutVote } from '../core/feedback/listenerScout.js';
+import { discoverScout, interpretScout } from '../core/feedback/scoutIntent.js';
 import { searchScoutCatalog } from '../core/externalAudiobookLookup.js';
 import { ABSAuthError } from '../core/errors.js';
 import type { ApiServices } from './services.js';
@@ -70,9 +71,24 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     const id = key(req);
     const { input, session } = res.locals.search as SearchContext;
     const { client, id: user, binding } = session;
+    const plan = 'mode' in input ? interpretScout([...(input.previous ?? []), input]) : undefined;
+    if (plan && 'clarification' in plan) { res.status(422).json(plan); return; }
+    const search = async (terms: string) => {
+      const results = await searchScoutCatalog(terms, request);
+      sessions.check(id, binding);
+      return results;
+    };
     let catalog;
+    let interpretation: string[] | undefined;
+    let referenceGenre: string | undefined;
     try {
-      catalog = await searchScoutCatalog(input.query, request);
+      if (plan) {
+        const discovery = await discoverScout(plan, search);
+        if ('clarification' in discovery) { res.status(422).json(discovery); return; }
+        ({ catalog, interpretation, referenceGenre } = discovery);
+      } else {
+        catalog = await search(input.query);
+      }
     } catch {
       sessions.check(id, binding);
       res.sendStatus(503);
@@ -84,9 +100,11 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     const store = db.listener(server, user);
     const state = resolveScoutVotes(books, store.read(new Set(books.map(b => b.id)), visible), store.scout.votes());
     const now = Date.now();
-    const picks = rankScout(catalog, books, state, input.maxHours, now, buildGenreAliasLookup(db));
+    const maxHours = plan?.maxHours ?? input.maxHours;
+    const picks = rankScout(catalog, books, state, maxHours, now, buildGenreAliasLookup(db),
+      plan && { ...plan, referenceGenre });
     res.json({ ...store.scout.issue(picks, now),
-      missingRuntimes: input.maxHours !== undefined && catalog.some(b => b.durationSeconds === null) });
+      interpretation, missingRuntimes: maxHours !== undefined && catalog.some(b => b.durationSeconds === null) });
   });
 
   router.post(['/scout/history', '/scout/forget'], async (req, res) => {

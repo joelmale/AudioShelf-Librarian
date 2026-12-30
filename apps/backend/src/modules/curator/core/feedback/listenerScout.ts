@@ -10,12 +10,18 @@ import {
 } from './genreMatching.js';
 import type { ListenerStore } from './listenerStore.js';
 import { deriveImplicitSignal } from './listeningSignals.js';
+import { fitsScoutIntent, type ScoutIntent } from './scoutIntent.js';
 import type { ScoutVote } from './scoutStore.js';
 
-export const scoutSearch = z.object({
+const turn = z.object({
   query: z.string().trim().min(1).max(160),
   maxHours: z.number().positive().max(100).optional(),
 }).strict();
+
+export const scoutSearch = z.union([
+  turn,
+  turn.extend({ mode: z.literal('describe'), previous: z.array(turn).max(3).optional() }).strict(),
+]);
 
 export const scoutVote = z.object({
   slateId: z.string().uuid(), providerId: z.number().int().positive().safe(),
@@ -73,11 +79,16 @@ export function resolveScoutVotes(books: ReadonlyArray<Pick<Book, 'id' | 'title'
 // Use only visible library metadata and this listener's current choices.
 // External titles have no library vectors. Match known attributes directly.
 export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType<typeof resolveScoutVotes>,
-  maxHours: number | undefined, now: number, aliasLookup?: GenreAliasLookup): ScoutPick[] {
+  maxHours: number | undefined, now: number, aliasLookup?: GenreAliasLookup,
+  intent?: ScoutIntent & { referenceGenre?: string }): ScoutPick[] {
   const { preferences, progress, owned, scout: votes } = state;
   const authors = new Set(preferences.authors.map(term));
   const genres = compileGenrePreferences(preferences.genres, aliasLookup);
-  const avoid = compileGenrePreferences(preferences.avoid, aliasLookup);
+  const avoid = compileGenrePreferences([...preferences.avoid, ...(intent?.excluded ?? [])], aliasLookup);
+  const requested = compileGenrePreferences(
+    [intent?.referenceGenre, intent?.topic, intent?.mood].filter((s): s is string => !!s), aliasLookup);
+  const hints = [intent?.topic, intent?.mood, intent?.coastal && 'coastal']
+    .filter(Boolean).join(' ').split(/\s+/).filter(word => word.length > 2);
   const unknownAuthors = new Set(books.filter(b => !b.author?.trim()).map(b => normalizeForMatching(b.title)));
   const explicit = new Map(state.votes.map(v => [v.bookId, v.verdict]));
   const playback = new Map(progress.map(p => [p.bookId, p]));
@@ -113,6 +124,7 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
     const work = workKey(title, author);
     if (!work || owned.has(work) || unknownAuthors.has(normalizeForMatching(title))) continue;
     if (seen.has(providerId) || works.has(work)) continue;
+    if (intent && !fitsScoutIntent(book, intent)) continue;
     if (maxHours !== undefined && (durationSeconds === null || durationSeconds > maxHours * 3600)) continue;
     if (avoid.size && (!genre || matchesAnyGenre([genre], undefined, avoid, aliasLookup))) continue;
     const matches = votes.filter(v => v.providerId === providerId || v.work === work);
@@ -131,9 +143,13 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
     const liked = matches.length > 0;
     // Provider relevance remains the baseline. No number of completions
     // can outweigh a single explicit author vote.
-    const score = 1 - index / 40 + (favorite ? 0.25 : 0) + (preferred ? 0.2 : 0)
+    const genreMatch = !!genre && matchesAnyGenre([genre], undefined, requested, aliasLookup);
+    const titleWords = new Set(title.toLowerCase().split(/[^\p{L}\p{N}]+/u));
+    const titleMatch = hints.some(word => titleWords.has(word));
+    const score = 1 - index / 40 + (genreMatch ? 0.2 : 0) + (titleMatch ? 0.15 : 0) + (favorite ? 0.25 : 0) + (preferred ? 0.2 : 0)
       + (liked ? 0.2 : 0) + byAuthor * 0.15 + byGenre * 0.075 + (familiar ? 0.04 : 0);
-    const reason = favorite ? 'Favorite author' : preferred ? 'Matches ' + genre
+    const reason = genreMatch ? 'Genre match · ' + genre : titleMatch ? 'Title matches your request'
+      : favorite ? 'Favorite author' : preferred ? 'Matches ' + genre
       : liked ? 'You liked this on Scout' : byAuthor > 0 ? 'You liked this author'
       : byGenre > 0 ? 'You liked books in ' + genre : familiar ? 'You listened to this author'
       : 'Catalog match';

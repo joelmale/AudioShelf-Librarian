@@ -11,7 +11,7 @@
 | 2. Feedback on library picks | Deployed | [Listener feedback](https://github.com/joelmale/AudioShelf-Librarian/commit/cdf06d13efae4194feb8d56be6d532b69622c5cb) ties votes on For you picks to the displayed rank and score. Explicit votes outweigh playback. Bookmarks are independent. |
 | 2. Personalized external discovery | Deployed for keyword search | [Listener Scout](abs-listener-profiles.md#listener-scout) reranks Apple Books matches locally. Listeners can hide and restore titles. Scout filters out titles once they appear in the listener’s library. See the vote handoff below. |
 | 2. Scout votes on imported titles | Deployed | [Vote handoff](abs-listener-profiles.md#when-a-scout-title-joins-your-library) applies to unique visible matches. Two-account verification on a live server is pending. |
-| 3. Natural-language requests and audiobook ranking | Planned for listeners | Scout supports a separate maximum runtime. Interpreting style, mood, exclusions and follow-ups, plus narrator and series-aware ranking, remains open. |
+| 3. Natural-language requests and audiobook ranking | Describe mode implemented on the discovery branch | Local English interpretation supports mood and topic preferences, genre hints from references, required authors, runtime, listed-genre exclusions and three refinements. Narrator, language, abridgement and series order need further evidence. |
 | Private Desk conversations and scheduled sync | Planned | Keep scheduled imports opt-in. Validate account isolation before enabling background sync or tuning ranking weights. |
 
 **Next priority** — Run the [two-account checks](#first-release-test) and record pass or fail for each. The offline evaluation framework is ready. [The query template](../scripts/fixtures/retrieval-acceptance-queries.v1.json) now maps all ten Phase 4 cases, `npm run eval:ranking:synthetic` reproduces a deterministic offline 7-config comparison, and [the human worksheet](ranking-human-evaluation-worksheet.md) awaits real-library judgments. Keep private data out of Git.
@@ -119,7 +119,7 @@ These observations describe the shared operator flows at `6ffd4ec`. The deployed
 
 ### 3. Improve intent and audiobook-specific ranking
 
-**Current limit** — Listener Scout sends the typed search terms to the catalog. The separate Max hours field excludes records with unknown runtimes. The requests below are acceptance targets for future work.
+The [Describe mode](abs-listener-profiles.md#listener-scout) fixtures exercise the first four requests below. A style reference contributes only a verified catalog genre. Human judgments about style and mood remain open. The final request currently prompts for clarification because Scout lacks verified series order.
 
 | Request | Expected behavior |
 | --- | --- |

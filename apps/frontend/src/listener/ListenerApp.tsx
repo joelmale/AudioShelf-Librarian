@@ -108,8 +108,11 @@ type ScoutBook = {
   providerId: number; title: string; author: string; genre: string | null;
   durationSeconds: number | null; reason: string; verdict: Book['verdict'];
 };
-type ScoutList = { slateId: string; results: ScoutBook[]; missingRuntimes: boolean };
+type ScoutList = { slateId: string; results: ScoutBook[]; missingRuntimes: boolean; interpretation?: string[] };
 type ScoutChoice = Pick<ScoutBook, 'title' | 'author' | 'providerId' | 'verdict'> & { slateId: string };
+type ScoutSearchTurn = { query: string; maxHours?: number };
+
+const MAX_SCOUT_REFINEMENTS = 3;
 
 type ForgetVote = (body: object) => Promise<Response>;
 
@@ -120,22 +123,45 @@ function Scout({ binding, denied, forget }: {
   const [list, setList] = useState<ScoutList | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [mode, setMode] = useState<'keyword' | 'describe'>('keyword');
+  const [turns, setTurns] = useState<ScoutSearchTurn[]>([]);
   const current = useRef(0);
   useEffect(() => () => { current.current++; }, []);
 
+  function changeMode(next: typeof mode) {
+    if (next === mode) return;
+    current.current++;
+    setMode(next);
+    setTurns([]);
+    setList(null);
+    setHistory(null);
+    setError('');
+    setBusy(false);
+  }
+
   async function submit(path: 'scout' | 'scout/history' | 'scout/forget' | 'scout/vote', body: object,
-    vote?: { providerId: number; verdict: Book['verdict'] }) {
+    vote?: { providerId: number; verdict: Book['verdict'] },
+    description?: { turns: ScoutSearchTurn[]; refine: boolean; form: HTMLFormElement }) {
     const seq = ++current.current;
     setBusy(true);
     setError('');
     if (path === 'scout') setHistory(null);
-    if (!vote) setList(null);
+    if (path === 'scout/history') setTurns([]);
+    if (!vote && !description?.refine) setList(null);
     try {
       const res = path === 'scout/forget' ? await forget(body) : await post(path, body, binding);
       if (seq !== current.current) return;
       if (res.status === 401 || res.status === 403) { denied(res.status); return; }
       if (res.status === 429) { setError('Too many searches. Try again in a minute.'); return; }
       if (res.status === 404) { setList(null); setError('Run your search again to vote.'); return; }
+      if (res.status === 422 && description) {
+        const { clarification } = await res.json() as { clarification?: unknown };
+        if (seq === current.current) {
+          setError(typeof clarification === 'string' && clarification.trim()
+            ? clarification : 'Try rephrasing your request.');
+        }
+        return;
+      }
       if (!res.ok) throw new Error();
       if (path === 'scout/history' || path === 'scout/forget') {
         const choices = await res.json() as ScoutChoice[];
@@ -145,7 +171,13 @@ function Scout({ binding, denied, forget }: {
           book.providerId === vote.providerId ? { ...book, verdict: vote.verdict } : book) });
       } else {
         const next = await res.json() as ScoutList;
-        if (seq === current.current) setList(next);
+        if (seq === current.current) {
+          setList(next);
+          if (description) {
+            setTurns(description.turns);
+            description.form.reset();
+          }
+        }
       }
     } catch {
       if (seq === current.current) setError(path !== 'scout' ? 'Could not update your Scout votes. Try again.'
@@ -155,22 +187,54 @@ function Scout({ binding, denied, forget }: {
     }
   }
 
+  const canRefine = turns.length > 0 && turns.length <= MAX_SCOUT_REFINEMENTS;
+
   return <fieldset disabled={busy} aria-busy={busy}>
-    <form className="ls-panel ls-form ls-scout" onSubmit={event => {
+    <form key={mode} className="ls-panel ls-form ls-scout" onSubmit={event => {
       event.preventDefault();
-      const data = new FormData(event.currentTarget);
-      const query = String(data.get('query')).trim();
-      if (!query) { setError('Enter a title, author or keyword.'); return; }
-      void submit('scout', { query, maxHours: data.get('hours') ? Number(data.get('hours')) : undefined });
+      const form = event.currentTarget;
+      const data = new FormData(form);
+      const query = String(data.get('query') ?? '').trim();
+      const maxHours = data.get('hours') ? Number(data.get('hours')) : undefined;
+      if (!query || query.length > 160) {
+        setError(query ? 'Use up to 160 characters.' : mode === 'describe'
+          ? 'Describe the audiobook you want.' : 'Enter a title, author or keyword.');
+        return;
+      }
+      const turn = { query, maxHours };
+      if (mode === 'keyword') {
+        void submit('scout', turn);
+        return;
+      }
+      const submitter = (event.nativeEvent as SubmitEvent).submitter;
+      const refine = canRefine && !(submitter instanceof HTMLButtonElement && submitter.value === 'fresh');
+      const previous = refine ? turns : [];
+      if (!refine) setTurns([]);
+      void submit('scout', { ...turn, mode, ...(refine ? { previous } : {}) },
+        undefined, { turns: [...previous, turn], refine, form });
     }}>
       <div><h2>Find audiobooks beyond your library</h2>
-        <p>Scout sends your search terms to Apple Books. Your preferences, votes and listening history stay on this server.</p>
+        <p>{mode === 'describe' ? 'Scout sends search terms derived from your description to Apple Books.'
+          : 'Scout sends your search terms to Apple Books.'} Your preferences, votes and listening history stay on this server.</p>
+      </div>
+      <div className="ls-tools" role="group" aria-label="Scout search mode">
+        <button type="button" aria-pressed={mode === 'keyword'} onClick={() => changeMode('keyword')}>Keywords</button>
+        <button type="button" aria-pressed={mode === 'describe'} onClick={() => changeMode('describe')}>Describe</button>
       </div>
       <div className="ls-tools">
-        <label>Title, author or keywords<input type="search" name="query" autoComplete="off" required maxLength={160} placeholder="Coastal mystery" /></label>
+        <label>{mode === 'describe' ? 'What would you like to listen to?' : 'Title, author or keywords'}
+          <input type="search" name="query" autoComplete="off" required maxLength={160}
+            placeholder={mode === 'describe' ? 'A cozy mystery by the sea' : 'Coastal mystery'} />
+        </label>
         <label>Max hours (optional)<input type="number" name="hours" min="0.1" max="100" step="0.1" placeholder="Any length" /></label>
-        <button className="ls-primary">Search Scout</button>
+        {canRefine && <button type="submit" className="ls-primary">Refine results</button>}
+        <button type="submit" value="fresh" className={canRefine ? undefined : 'ls-primary'}>
+          {mode === 'describe' && turns.length ? 'Start new search' : 'Search Scout'}
+        </button>
       </div>
+      {mode === 'describe' && <small>{canRefine ? 'Try “Make it lighter, still no horror” to refine the current search.'
+        : turns.length ? 'Start a new search to use a different description.'
+        : 'Try “A beachy detective novel” or “By John Grisham, under ten hours.”'}</small>}
       <div className="ls-tools">
         <button type="button" onClick={() => submit('scout/history', {})}>My Scout votes</button>
         <small>Many titles have no runtime and drop out when you set a time limit.</small>
@@ -191,8 +255,13 @@ function Scout({ binding, denied, forget }: {
           </button>
         </article>)}</div>
     </section>}
+    {!!list?.interpretation?.length && <section className="ls-scout-interpretation" aria-label="How Scout interpreted your request">
+      <h2>Search interpretation</h2>
+      <ul>{list.interpretation.map((item, index) => <li key={index}>{item}</li>)}</ul>
+    </section>}
     {list && !list.results.length && <p role="status">{list.missingRuntimes
       ? 'No matches with a verified runtime in that range. Try removing the time limit.'
+      : mode === 'describe' ? 'No matching audiobooks. Try broadening your description or checking your preferences.'
       : 'No matching audiobooks. Try fewer keywords or check your preferences.'}</p>}
     <div className="ls-grid">{list?.results.map(book =>
       <article className="ls-panel" key={book.providerId}>
