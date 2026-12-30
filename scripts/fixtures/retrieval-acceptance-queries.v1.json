@@ -8,11 +8,209 @@
     { "semantic": 0.4, "tag": 0.5, "reception": 0.1 }
   ],
   "queries": [
-    { "id": "query-01", "query": "", "queryVector": [] },
-    { "id": "query-02", "query": "", "queryVector": [] },
-    { "id": "query-03", "query": "", "queryVector": [] },
-    { "id": "query-04", "query": "", "queryVector": [] },
-    { "id": "query-05", "query": "", "queryVector": [] },
-    { "id": "query-06", "query": "", "queryVector": [] }
+    {
+      "id": "q01-key-west-beach-mystery",
+      "query": "murder mystery at the beach — sunny, coastal, and more mystery than thriller",
+      "queryVector": [],
+      "softFilters": {
+        "preferredTags": [
+          { "tag": "mystery", "category": "genre" },
+          { "tag": "coastal-town", "category": "setting" },
+          { "tag": "beach", "category": "setting" }
+        ],
+        "softExcludeTags": [
+          { "tag": "thriller", "category": "genre" }
+        ]
+      }
+    },
+    {
+      "id": "q02-melancholic-coastal-autumn",
+      "query": "melancholic cozy coastal autumn mystery",
+      "queryVector": [],
+      "softFilters": {
+        "preferredTags": [
+          { "tag": "melancholic", "category": "mood" },
+          { "tag": "cozy", "category": "mood" },
+          { "tag": "coastal-town", "category": "setting" },
+          { "tag": "small-town", "category": "setting" },
+          { "tag": "autumn", "category": "setting" },
+          { "tag": "mystery", "category": "theme" }
+        ],
+        "softExcludeTags": [
+          { "tag": "thriller", "category": "genre" }
+        ]
+      }
+    },
+    {
+      "id": "q03-expanse-as-low-stakes-fantasy",
+      "query": "world-building and political intrigue like The Expanse as low-stakes fantasy with smart dialogue and an ensemble cast",
+      "queryVector": [],
+      "hardFilters": {
+        "allTags": [
+          { "tag": "fantasy", "category": "genre" }
+        ],
+        "excludeTags": [
+          { "tag": "hard-sci-fi", "category": "genre" },
+          { "tag": "space-opera", "category": "genre" }
+        ]
+      },
+      "softFilters": {
+        "preferredTags": [
+          { "tag": "political", "category": "theme" },
+          { "tag": "multi-pov", "category": "structure" },
+          { "tag": "found-family", "category": "trope" },
+          { "tag": "humorous", "category": "mood" },
+          { "tag": "cozy", "category": "mood" }
+        ]
+      }
+    },
+    {
+      "id": "q04-commute-safe-easy-resume",
+      "query": "fast and punchy audiobook under 12 hours, easy to pick back up during a 45-minute commute",
+      "queryVector": [],
+      "hardFilters": {
+        "maxDurationHours": 12
+      },
+      "softFilters": {
+        "preferredTags": [
+          { "tag": "fast-paced", "category": "pacing", "weight": 2 },
+          { "tag": "linear", "category": "structure" },
+          { "tag": "single-pov", "category": "structure" },
+          { "tag": "short", "category": "length" },
+          { "tag": "medium", "category": "length" }
+        ]
+      }
+    },
+    {
+      "id": "q05-guardrailed-space-opera",
+      "query": "sprawling political space opera with hard magic or rules-based technology",
+      "queryVector": [],
+      "hardFilters": {
+        "allTags": [
+          { "tag": "space-opera", "category": "genre" }
+        ],
+        "excludeTags": [
+          { "tag": "time-travel" },
+          { "tag": "chosen-one", "category": "trope" }
+        ]
+      },
+      "softFilters": {
+        "preferredTags": [
+          { "tag": "political", "category": "theme" },
+          { "tag": "multi-pov", "category": "structure" },
+          { "tag": "hard-magic", "category": "trope" },
+          { "tag": "long", "category": "length" },
+          { "tag": "epic", "category": "length" }
+        ]
+      }
+    },
+    {
+      "id": "q06-trusted-time-travel",
+      "query": "clever serious time-travel story about causality and consequences, not romance",
+      "queryVector": [],
+      "hardFilters": {
+        "allTags": [
+          { "tag": "time-travel" }
+        ],
+        "trustedOnly": true
+      },
+      "softFilters": {
+        "preferredTags": [
+          { "tag": "nonlinear", "category": "structure" },
+          { "tag": "dense", "category": "pacing" },
+          { "tag": "meditative", "category": "mood" }
+        ],
+        "softExcludeTags": [
+          { "tag": "romance", "category": "genre" },
+          { "tag": "love-triangle", "category": "trope" }
+        ]
+      }
+    },
+    {
+      "id": "q07-hopeful-post-apocalyptic-survival",
+      "query": "hopeful human post-apocalyptic survival story about community and found family",
+      "queryVector": [],
+      "hardFilters": {
+        "allTags": [
+          { "tag": "post-apocalyptic", "category": "theme" }
+        ]
+      },
+      "softFilters": {
+        "preferredTags": [
+          { "tag": "survival", "category": "theme" },
+          { "tag": "hopeful", "category": "mood" },
+          { "tag": "found-family", "category": "trope" }
+        ],
+        "softExcludeTags": [
+          { "tag": "dark", "category": "mood" },
+          { "tag": "tense", "category": "mood" }
+        ]
+      }
+    },
+    {
+      "id": "q08-thoughtful-first-contact-or-ai",
+      "query": "thoughtful meditative first-contact or AI story with big ideas",
+      "queryVector": [],
+      "hardFilters": {
+        "anyTags": [
+          { "tag": "first-contact", "category": "theme" },
+          { "tag": "ai", "category": "theme" }
+        ]
+      },
+      "softFilters": {
+        "preferredTags": [
+          { "tag": "meditative", "category": "mood" },
+          { "tag": "slow-burn", "category": "pacing" },
+          { "tag": "dense", "category": "pacing" }
+        ],
+        "softExcludeTags": [
+          { "tag": "action-driven", "category": "mood" }
+        ]
+      }
+    },
+    {
+      "id": "q09-funny-found-family-fantasy",
+      "query": "funny found-family fantasy under 15 hours without chosen-one destiny",
+      "queryVector": [],
+      "hardFilters": {
+        "allTags": [
+          { "tag": "fantasy", "category": "genre" }
+        ],
+        "maxDurationHours": 15,
+        "excludeTags": [
+          { "tag": "chosen-one", "category": "trope" }
+        ]
+      },
+      "softFilters": {
+        "preferredTags": [
+          { "tag": "humorous", "category": "mood" },
+          { "tag": "found-family", "category": "trope" }
+        ]
+      }
+    },
+    {
+      "id": "q10-classic-standalone-scifi",
+      "query": "standalone classic idea-driven science-fiction novel from before 1980",
+      "queryVector": [],
+      "hardFilters": {
+        "anyTags": [
+          { "tag": "hard-sci-fi", "category": "genre" },
+          { "tag": "science-fiction", "category": "genre" }
+        ],
+        "series": "standalone",
+        "publishedTo": 1979
+      },
+      "softFilters": {
+        "preferredTags": [
+          { "tag": "classic", "category": "era" },
+          { "tag": "golden-age", "category": "era" },
+          { "tag": "dense", "category": "pacing" },
+          { "tag": "meditative", "category": "mood" }
+        ],
+        "softExcludeTags": [
+          { "tag": "military-sci-fi", "category": "genre" }
+        ]
+      }
+    }
   ]
 }

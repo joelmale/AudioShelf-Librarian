@@ -19,7 +19,7 @@ report to stdout. The snapshot filename must contain "snapshot". This command
 does not embed queries, contact the network, migrate a database, or edit ranker
 weights. Populate queryVector values out-of-band for the configured model.
 
-The shipped template intentionally has blank queries/vectors/expectations and
+The shipped template intentionally has blank model and vectors and
 must be copied and completed before use. Configured expectation failures exit 2.`;
 }
 

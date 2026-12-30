@@ -1,14 +1,13 @@
 # Current agent checkpoint
 
-## Listener recommendations — 2026-12-29
+## Listener recommendations — 2026-12-30
 
-[Listener profiles, feedback and Scout](AudioShelf-recommendation-review.md) are
-deployed on Dockhand at `810fa11`. The NAS library mapping is fixed and health
-checks pass. Next, run the [two-account checks](AudioShelf-recommendation-review.md#first-release-test)
-and prepare the ten-query offline baseline. Human ranking judgments are pending.
-Local branch `codex/scout-library-votes` adds [vote handoff](abs-listener-profiles.md#when-a-scout-title-joins-your-library)
-for unique visible imports. Verify it with two real accounts after rollout.
-Natural-language Scout search remains open.
+Dockhand was healthy at `c62d599` with private listener shelves, Scout vote
+carryover and genre normalization. The [two-account checks](AudioShelf-recommendation-review.md#first-release-test)
+still need real accounts. The [offline evaluation](offline-ranking-evaluation.md)
+passed all ten synthetic cases across seven configurations with no hard-filter
+violations. A private snapshot, matching vectors and human judgments remain
+pending. Ranking weights are unchanged. Next, add natural-language Scout search.
 
 ## Narrated collection intake — 2026-12-14
 

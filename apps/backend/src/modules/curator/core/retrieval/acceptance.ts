@@ -318,7 +318,7 @@ export function matchesSqliteLike(value: string, pattern: string): boolean {
   return match(0, 0);
 }
 
-function applyHardFilters(
+export function applyHardFilters(
   books: readonly Book[],
   tagsByBook: ReadonlyMap<string, readonly BookTag[]>,
   filters: AcceptanceQueryFile['queries'][number]['hardFilters']
