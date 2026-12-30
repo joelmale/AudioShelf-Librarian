@@ -69,6 +69,37 @@ describe('appendChipTerms', () => {
 });
 
 describe('ChipInput', () => {
+  it('keeps commas inside names when typing, pasting or selecting a suggestion', async () => {
+    const view = await mountControlled([], { splitOnComma: false, suggestions: ['Bray, R.C.'] });
+    const input = view.input();
+    const enter = () => input.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', bubbles: true, cancelable: true,
+    }));
+    await act(async () => {
+      input.focus();
+      setNativeValue(input, 'Bray');
+    });
+    await act(async () => view.el.querySelector<HTMLButtonElement>('[role=option] button')!.click());
+    expect(view.chips()).toEqual(['Bray, R.C.']);
+
+    await act(async () => setNativeValue(input, 'Page, P.'));
+    expect(input.value).toBe('Page, P.');
+    await act(async () => { enter(); });
+    expect(view.chips()).toEqual(['Bray, R.C.', 'Page, P.']);
+
+    const pasted = 'Reader, A.';
+    const pasteEvent = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteEvent, 'clipboardData', { value: { getData: () => pasted } });
+    await act(async () => {
+      // jsdom does not insert clipboard text. Follow the browser's default
+      // by applying the input change only if paste was not intercepted.
+      if (input.dispatchEvent(pasteEvent)) setNativeValue(input, pasted);
+    });
+    expect(input.value).toBe(pasted);
+    await act(async () => input.blur());
+    expect(view.chips()).toEqual(['Bray, R.C.', 'Page, P.', pasted]);
+  });
+
   it('creates chips on Enter, comma, paste and blur, and removes on button click or Backspace', async () => {
     const view = await mountControlled([]);
     const input = view.input();

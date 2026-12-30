@@ -9,10 +9,12 @@ passed all ten synthetic cases across seven configurations with no hard-filter
 violations. A private snapshot, matching vectors and human judgments remain
 pending. Shared retrieval weights are unchanged.
 
-Listener Scout now has a locally tested [Describe mode](abs-listener-profiles.md#listener-scout)
-on `codex/scout-natural-language`. Verify the catalog behavior and two-account
-isolation during rollout. Narrator, language, edition and next-volume requests
-still need reliable catalog evidence.
+Listener Scout [Describe mode](abs-listener-profiles.md#listener-scout) is on
+main at `a253a2f`. CI, SAST, DAST and image publication passed. The
+`codex/listener-narrator-series` branch adds [narrator preferences and next-volume
+picks](abs-listener-profiles.md#narrators-and-series) for visible library books.
+Verify with two ABS accounts after rollout. Scout still needs external evidence
+for narrator, language, edition and series order.
 
 ## Narrated collection intake — 2026-12-14
 

@@ -11,7 +11,7 @@
 | 2. Feedback on library picks | Deployed | [Listener feedback](https://github.com/joelmale/AudioShelf-Librarian/commit/cdf06d13efae4194feb8d56be6d532b69622c5cb) ties votes on For you picks to the displayed rank and score. Explicit votes outweigh playback. Bookmarks are independent. |
 | 2. Personalized external discovery | Deployed for keyword search | [Listener Scout](abs-listener-profiles.md#listener-scout) reranks Apple Books matches locally. Listeners can hide and restore titles. Scout filters out titles once they appear in the listener’s library. See the vote handoff below. |
 | 2. Scout votes on imported titles | Deployed | [Vote handoff](abs-listener-profiles.md#when-a-scout-title-joins-your-library) applies to unique visible matches. Two-account verification on a live server is pending. |
-| 3. Natural-language requests and audiobook ranking | Describe mode implemented on the discovery branch | Local English interpretation supports mood and topic preferences, genre hints from references, required authors, runtime, listed-genre exclusions and three refinements. Narrator, language, abridgement and series order need further evidence. |
+| 3. Natural-language requests and audiobook ranking | Describe mode on main, library narrator and series changes on the feature branch | Local English interpretation supports mood and topic preferences, genre hints from references, required authors, runtime, listed-genre exclusions and three refinements. [Narrators and series](abs-listener-profiles.md#narrators-and-series) use the visible library. Scout still needs external metadata for narrator, language, abridgement and series order. |
 | Private Desk conversations and scheduled sync | Planned | Keep scheduled imports opt-in. Validate account isolation before enabling background sync or tuning ranking weights. |
 
 **Next priority** — Run the [two-account checks](#first-release-test) and record pass or fail for each. The offline evaluation framework is ready. [The query template](../scripts/fixtures/retrieval-acceptance-queries.v1.json) now maps all ten Phase 4 cases, `npm run eval:ranking:synthetic` reproduces a deterministic offline 7-config comparison, and [the human worksheet](ranking-human-evaluation-worksheet.md) awaits real-library judgments. Keep private data out of Git.
@@ -66,6 +66,7 @@ The [listener API tests](../apps/backend/src/modules/curator/api/listener.test.t
 - [ ] **Library feedback** — Vote in opposite directions on the same book and bookmark it on A only. Confirm each account retains its own choices after signing out and back in. Check the displayed reasons and profile counts.
 - [ ] **Scout feedback** — Search the same keywords on both accounts. Hide a shared result on A and repeat the search. Check B can still see it. Restore it on A through My Scout votes. Use a fixed candidate pool for exact rank comparisons.
 - [ ] **Imported votes** — Like a Scout result on A and hide it on B. Once it appears in both libraries, sync twice and check that A gets one like and B gets no pick. Clear A’s vote in Library, then remove B’s vote from Scout. Confirm each change affects only its owner.
+- [ ] **Narrator and series picks** — Set different narrator preferences on the two accounts. Finish volume one only on A. Verify A sees the eligible next edition and B starts at volume one. Exclude A’s narrator and confirm the shelf uses another eligible edition or waits. Revoke access to the finished volume and check the continuation disappears.
 - [ ] **Access changes** — Check a restricted library item stays out of the other account’s shelf and profile. Confirm the server rejects direct attempts to use another account’s history, saved choices or list IDs. Revoke access and try a stale action. Switch accounts in one browser and check the previous shelf clears. Confirm a disabled account loses access.
 - [ ] **Operator boundary** — Check that ordinary listeners cannot access management, event sockets or MCP. Verify authenticated operator access in a separately configured administrator session.
 
@@ -119,7 +120,7 @@ These observations describe the shared operator flows at `6ffd4ec`. The deployed
 
 ### 3. Improve intent and audiobook-specific ranking
 
-The [Describe mode](abs-listener-profiles.md#listener-scout) fixtures exercise the first four requests below. A style reference contributes only a verified catalog genre. Human judgments about style and mood remain open. The final request currently prompts for clarification because Scout lacks verified series order.
+The [Describe mode](abs-listener-profiles.md#listener-scout) fixtures exercise the first four requests below. A style reference contributes only a verified catalog genre. Human judgments about style and mood remain open. The final request is available through the library’s **Next in series** tab. External Scout results still lack verified series order.
 
 | Request | Expected behavior |
 | --- | --- |

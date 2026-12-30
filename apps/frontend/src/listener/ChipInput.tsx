@@ -13,11 +13,29 @@ export function appendChipTerms(
   maxItems = 30,
   maxLength = 100,
 ): AppendChipResult {
+  return appendChipValues(existing, raw.split(','), maxItems, maxLength);
+}
+
+export function appendChipTerm(
+  existing: readonly string[],
+  raw: string,
+  maxItems = 30,
+  maxLength = 100,
+): AppendChipResult {
+  return appendChipValues(existing, [raw], maxItems, maxLength);
+}
+
+function appendChipValues(
+  existing: readonly string[],
+  pieces: readonly string[],
+  maxItems: number,
+  maxLength: number,
+): AppendChipResult {
   const next = [...existing];
   const seen = new Set(existing.map((item) => item.trim().toLowerCase()));
   let notice = '';
 
-  for (const piece of raw.split(',')) {
+  for (const piece of pieces) {
     const trimmed = piece.trim();
     if (!trimmed) continue;
     if (trimmed.length > maxLength) {
@@ -53,6 +71,7 @@ export interface ChipInputProps {
   libraryGenres?: readonly string[];
   maxItems?: number;
   maxLength?: number;
+  splitOnComma?: boolean;
 }
 
 export function ChipInput({
@@ -66,6 +85,7 @@ export function ChipInput({
   libraryGenres = [],
   maxItems = 30,
   maxLength = 100,
+  splitOnComma = true,
 }: ChipInputProps) {
   const inputId = useId();
   const listId = useId();
@@ -143,7 +163,8 @@ export function ChipInput({
   }, [libraryGenres, normalizeGenre, values]);
 
   function commitRaw(raw: string) {
-    const result = appendChipTerms(values, raw, maxItems, maxLength);
+    const append = splitOnComma ? appendChipTerms : appendChipTerm;
+    const result = append(values, raw, maxItems, maxLength);
     setNotice(result.notice);
     if (result.values.length !== values.length) {
       onChange(result.values);
@@ -234,7 +255,7 @@ export function ChipInput({
             onChange={(event) => {
               const raw = event.target.value;
               setActiveIndex(-1);
-              if (raw.includes(',')) {
+              if (splitOnComma && raw.includes(',')) {
                 const lastComma = raw.lastIndexOf(',');
                 commitRaw(raw.slice(0, lastComma));
                 setDraft(raw.slice(lastComma + 1));
@@ -244,6 +265,7 @@ export function ChipInput({
               }
             }}
             onPaste={(event) => {
+              if (!splitOnComma) return;
               const pasted = event.clipboardData.getData('text');
               if (!pasted.includes(',')) return;
               event.preventDefault();

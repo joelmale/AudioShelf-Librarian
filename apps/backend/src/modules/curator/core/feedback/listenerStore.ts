@@ -12,6 +12,12 @@ CREATE TABLE IF NOT EXISTS listener_profiles (
   preferences TEXT NOT NULL DEFAULT '{}', synced_at INTEGER,
   UNIQUE(server, abs_user)
 );
+-- Older releases parse listener_profiles.preferences strictly. Keep that
+-- document readable even after a listener saves narrator preferences.
+CREATE TABLE IF NOT EXISTS listener_narrator_preferences (
+  listener INTEGER PRIMARY KEY REFERENCES listener_profiles(id) ON DELETE CASCADE,
+  favorites TEXT NOT NULL DEFAULT '[]', exclusions TEXT NOT NULL DEFAULT '[]'
+);
 CREATE TABLE IF NOT EXISTS listener_progress (
   listener INTEGER NOT NULL REFERENCES listener_profiles(id) ON DELETE CASCADE,
   book TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(listener, book)
@@ -50,6 +56,7 @@ ${scoutSchema}
 const terms = z.array(z.string().trim().min(1).max(100)).max(30);
 export const preferencesSchema = z.object({
   genres: terms, authors: terms, avoid: terms, hideFinished: z.boolean(),
+  narrators: terms.optional(), avoidNarrators: terms.optional(),
 }).strict();
 export type Preferences = z.infer<typeof preferencesSchema>;
 export const changeSchema = z.discriminatedUnion('type', [
@@ -112,8 +119,21 @@ export class ListenerStore {
 
   change(change: Change, now: number): boolean {
     if (change.type === 'preferences') {
-      this.db.prepare('UPDATE listener_profiles SET preferences=? WHERE id=?')
-        .run(JSON.stringify(change.preferences), this.id);
+      const { narrators, avoidNarrators, ...base } = change.preferences;
+      this.db.transaction(() => {
+        this.db.prepare('UPDATE listener_profiles SET preferences=? WHERE id=?')
+          .run(JSON.stringify(base), this.id);
+        // Old clients omit these fields. Only an explicit empty array clears a list.
+        if (narrators !== undefined || avoidNarrators !== undefined) {
+          this.db.prepare(`INSERT INTO listener_narrator_preferences(listener,favorites,exclusions)
+            VALUES(@listener,COALESCE(@favorites,'[]'),COALESCE(@exclusions,'[]'))
+            ON CONFLICT(listener) DO UPDATE SET favorites=COALESCE(@favorites,favorites),
+              exclusions=COALESCE(@exclusions,exclusions)`).run({
+            listener: this.id, favorites: JSON.stringify(narrators) ?? null,
+            exclusions: JSON.stringify(avoidNarrators) ?? null,
+          });
+        }
+      })();
     } else if (change.type === 'save') {
       this.db.prepare(`INSERT INTO listener_choices(listener,book,saved) VALUES(?,?,?)
         ON CONFLICT(listener,book) DO UPDATE SET saved=excluded.saved`)
@@ -143,8 +163,12 @@ export class ListenerStore {
   read(allowed: Set<string>, visible = allowed) {
     const row = this.db.prepare('SELECT preferences,synced_at FROM listener_profiles WHERE id=?')
       .get(this.id) as { preferences: string; synced_at: number | null };
+    const names = this.db.prepare('SELECT favorites,exclusions FROM listener_narrator_preferences WHERE listener=?')
+      .get(this.id) as { favorites: string; exclusions: string } | undefined;
     const preferences = preferencesSchema.parse({
       genres: [], authors: [], avoid: [], hideFinished: true, ...JSON.parse(row.preferences),
+      narrators: names ? JSON.parse(names.favorites) : [],
+      avoidNarrators: names ? JSON.parse(names.exclusions) : [],
     });
     const snapshots = this.db.prepare('SELECT book,snapshot FROM listener_progress WHERE listener=?')
       .all(this.id) as { book: string; snapshot: string }[];

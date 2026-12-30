@@ -26,7 +26,7 @@ async function setup() {
     db.upsertBookEmbedding({ bookId: id, cardHash: 'test', model: 'test',
       vector: new Float32Array(id === 'moon' ? [0, 1] : [1, 0]) });
   }
-  const flags = { sixth: false, extra: false, missing: false, locked: false, fail: false, expired: false, empty: false, name: 'Alice', rotateTo: 'a' };
+  const flags = { sixth: false, nearFinish: false, revokeFirst: false, extra: false, missing: false, locked: false, fail: false, expired: false, empty: false, name: 'Alice', rotateTo: 'a' };
   const tokens = (id: string, suffix = '') => Response.json({ user: {
     id, accessToken: 'access-' + id + suffix, refreshToken: 'refresh-' + id,
   } });
@@ -53,7 +53,7 @@ async function setup() {
       id: a ? 'a' : 'b', username: a ? flags.name : 'Bob', isActive: !flags.locked,
       mediaProgress: flags.missing ? undefined : ids.slice(0, a ? (flags.sixth ? 6 : 5) : 1)
         .concat(flags.extra ? ['one', 'unmirrored', 'restricted'] : []).map(libraryItemId => ({
-        libraryItemId, progress: a ? 1 : 0.2, isFinished: a, lastUpdate: Date.now(),
+        libraryItemId, progress: a ? 1 : flags.nearFinish ? 0.95 : 0.2, isFinished: a, lastUpdate: Date.now(),
       })),
     });
     if (path === '/api/libraries') return Response.json({
@@ -63,6 +63,7 @@ async function setup() {
       if (flags.fail) return new Response(null, { status: 500 });
       const page = Number(new URL(String(url)).searchParams.get('page'));
       const visible = a ? ids.slice(0, -1) : [...ids];
+      if (flags.revokeFirst) visible.splice(visible.indexOf('one'), 1);
       if (flags.extra) visible.push('unmirrored');
       return Response.json({ page, total: visible.length,
         results: visible.slice(page * 4, page * 4 + 4).map(id => ({ id })) });
@@ -136,7 +137,7 @@ it('carries a private Scout vote onto an imported work once, respects local choi
   const hidden = await shelf(a);
   expect(hidden.books).toContainEqual(expect.objectContaining({ id: imported, verdict: 'rejected', fromScout: true }));
   expect(hidden.recommendations).not.toContainEqual(expect.objectContaining({ id: imported }));
-  expect(hidden.preferences).toEqual(preferences);
+  expect(hidden.preferences).toEqual({ ...preferences, narrators: [], avoidNarrators: [] });
   for (let i = 0; i < 2; i++) {
     const s = await shelf(b);
     expect(s.books).toContainEqual(expect.objectContaining({ id: imported, verdict: 'accepted', fromScout: true }));
@@ -319,7 +320,7 @@ it('isolates profiles, playback, preferences, saves and votes on the same books'
   expect(again.preferences.genres).toEqual([]);
   expect(again.taste.positives).toBe(5);
   expect(again.books).toContainEqual(expect.objectContaining({ id: 'garden', saved: true, verdict: 'rejected' }));
-  expect((await login('b')).shelf.preferences).toEqual(prefs);
+  expect((await login('b')).shelf.preferences).toEqual({ ...prefs, narrators: [], avoidNarrators: [] });
   expect(db.listener('https://elsewhere.test', 'b').read(new Set(['garden'])).votes).toEqual([]);
   expect(db.getAllListeningProgress()).toEqual([]);
   expect(db.getRecFeedback()).toEqual([]);
@@ -609,4 +610,114 @@ it('ranks description and reference evidence on a fixed pool and keeps negative 
   expect(catalog.calls.map(c => c.url.searchParams.get('term'))).toEqual(['mystery']);
   expect(await search('A detective story')).toEqual([4, 5, 1, 2, 3, 6]);
   expect(await search('A gritty detective novel like John Grisham')).toEqual([5, 2, 3, 4, 1, 6]);
+});
+
+it('applies one favorite narrator boost and lets exclusions win without sharing credits or preferences', async () => {
+  const { login, db, post } = await setup();
+  db.upsertBook({ ...db.getBook('garden')!, narrator: ['José River', 'Second Voice'] });
+  db.upsertBook({ ...db.getBook('restricted')!, narrator: ['Private reader'], series: 'Private series', seriesSequence: 1 });
+  const a = await login('a');
+  const b = await login('b');
+  expect(JSON.stringify(a.shelf)).not.toMatch(/Private reader|Private series/);
+  expect(a.shelf.books).toContainEqual(expect.objectContaining({ id: 'moon', narrators: [] }));
+  expect(b.shelf.recommendations[0].id).toBe('restricted');
+  const save = (narrators: string[], avoidNarrators: string[] = []) =>
+    b.change({ type: 'preferences', preferences: { ...b.shelf.preferences, narrators, avoidNarrators } });
+  const favorite = await (await save(['JOSE\u0301    river', 'Second Voice'])).json();
+  expect(favorite.recommendations[0]).toEqual({ id: 'garden', reason: 'Favorite narrator · José River' });
+  expect((await login('a')).shelf.preferences.narrators).toEqual([]);
+  expect((await login('b')).shelf.preferences.narrators).toContain('Second Voice');
+  const hidden = await (await save(['José River'], ['second voice'])).json();
+  expect(hidden.recommendations.some((r: { id: string }) => r.id === 'garden')).toBe(false);
+  expect(hidden.books).toContainEqual(expect.objectContaining({ id: 'garden', narrators: ['José River', 'Second Voice'] }));
+  expect(hidden.recommendations).toContainEqual(expect.objectContaining({ id: 'moon' }));
+  expect((await (await save(['River'])).json()).recommendations[0].id).toBe('restricted');
+  // A second matching credit does not outrank a newer, single-credit edition.
+  db.upsertBook({ ...db.getBook('moon')!, narrator: ['Second Voice'] });
+  const tied = await (await save(['José River', 'Second Voice'])).json();
+  expect(tied.recommendations.slice(0, 2).map((r: { id: string }) => r.id)).toEqual(['moon', 'garden']);
+  const session = await post('refresh', a.key, {}, a.shelf.binding);
+  expect((await session.json()).preferences.narrators).toEqual([]);
+  expect((await save(Array(31).fill('name'))).status).toBe(400);
+  expect((await save([], [' '])).status).toBe(400);
+});
+
+it('offers the next eligible edition only to the listener who finished its predecessor', async () => {
+  const { login, db, post, flags } = await setup();
+  const series = { author: 'Reef', series: 'Harbor' };
+  db.upsertBook({ ...db.getBook('one')!, ...series, seriesSequence: 1 });
+  db.upsertBook({ ...db.getBook('garden')!, ...series, title: 'Pier', seriesSequence: 2, narrator: ['Wave'] });
+  db.upsertBook({ ...db.getBook('moon')!, ...series, title: 'Pier (Unabridged)', seriesSequence: 2, narrator: ['Rain'] });
+  db.upsertBook({ ...db.getBook('restricted')!, ...series, seriesSequence: 3 });
+  const a = await login('a');
+  const b = await login('b');
+  expect(a.shelf.nextInSeries).toEqual(['garden']);
+  expect(a.shelf.recommendations).toEqual([{ id: 'garden', reason: 'Next in Harbor' }]);
+  expect(b.shelf.nextInSeries).toEqual([]);
+  for (const id of ['garden', 'moon', 'restricted']) {
+    expect(b.shelf.recommendations).not.toContainEqual(expect.objectContaining({ id }));
+  }
+  const selected = await (await a.change({ type: 'preferences', preferences: {
+    ...a.shelf.preferences, narrators: ['Rain'],
+  } })).json();
+  expect(selected.nextInSeries).toEqual(['moon']);
+  const preferred = await (await a.change({ type: 'preferences', preferences: {
+    ...a.shelf.preferences, narrators: ['Rain'], avoidNarrators: ['Wave'],
+  } })).json();
+  expect(preferred.nextInSeries).toEqual(['moon']);
+  expect(preferred.recommendations).toEqual([{ id: 'moon', reason: 'Next in Harbor · Favorite narrator · Rain' }]);
+  expect(preferred.books).toContainEqual(expect.objectContaining({ id: 'moon', series: 'Harbor', seriesSequence: 2 }));
+  const rejected = await (await a.change({ type: 'vote', bookId: 'moon', verdict: 'rejected',
+    slateId: preferred.slateId })).json();
+  expect(rejected.nextInSeries).toEqual([]);
+  expect(rejected.recommendations).toEqual([]);
+  const alternate = await (await a.change({ type: 'preferences', preferences: a.shelf.preferences })).json();
+  expect(alternate.nextInSeries).toEqual(['garden']);
+  expect(alternate.recommendations).toEqual([{ id: 'garden', reason: 'Next in Harbor' }]);
+  await a.change({ type: 'vote', bookId: 'moon', verdict: null });
+  flags.revokeFirst = true;
+  const revoked = await (await post('refresh', a.key, {}, a.shelf.binding)).json();
+  expect(revoked.nextInSeries).toEqual([]);
+  expect(revoked.books).not.toContainEqual(expect.objectContaining({ id: 'one' }));
+});
+
+it('does not jump past a genre exclusion or use a near finish to advance series order', async () => {
+  const { login, db, flags } = await setup();
+  flags.nearFinish = true;
+  for (const [i, id] of ['one', 'garden', 'moon'].entries()) {
+    db.upsertBook({ ...db.getBook(id)!, series: 'Tide', seriesSequence: i + 1, author: 'Bay' });
+  }
+  const a = await login('a');
+  expect((await login('b')).shelf.nextInSeries).toEqual([]);
+  expect(a.shelf.nextInSeries).toEqual(['garden']);
+  const blocked = await (await a.change({ type: 'preferences',
+    preferences: { ...a.shelf.preferences, avoid: ['Nature'] } })).json();
+  expect(blocked.nextInSeries).toEqual([]);
+  expect(blocked.recommendations).toEqual([]);
+});
+
+it('promotes the exact successor above newer books without needing a taste profile', async () => {
+  const { login, db, post } = await setup();
+  for (const [i, id] of ['one', 'two', 'three'].entries()) {
+    db.upsertBook({ ...db.getBook(id)!, series: 'Coast', seriesSequence: i + 1 });
+  }
+  const b = await login('b');
+  expect(b.shelf.recommendations[0].id).toBe('restricted');
+  const store = db.listener('https://abs.test', 'b');
+  store.sync([{ bookId: 'one', progress: 1, isFinished: true, startedAt: null,
+    finishedAt: 1, timeListening: 60, lastPlayedAt: 1, updatedAt: 1 }], [], 1);
+  const refresh = async () => (await post('refresh', b.key, {}, b.shelf.binding)).json();
+  const promoted = await refresh();
+  expect(promoted.taste.available).toBe(false);
+  expect(promoted.recommendations[0]).toEqual({ id: 'two', reason: 'Next in Coast' });
+  expect(promoted.nextInSeries).toEqual(['two']);
+  expect(promoted.recommendations).not.toContainEqual(expect.objectContaining({ id: 'three' }));
+  const rejected = await (await b.change({ type: 'vote', bookId: 'one', verdict: 'rejected' })).json();
+  expect(rejected.nextInSeries).toEqual([]);
+  expect(rejected.recommendations).not.toContainEqual(expect.objectContaining({ id: 'two' }));
+  await b.change({ type: 'vote', bookId: 'one', verdict: null });
+  db.upsertBook({ ...db.getBook('garden')!, series: 'Coast', seriesSequence: 1 });
+  const ambiguous = await refresh();
+  expect(ambiguous.nextInSeries).toEqual([]);
+  expect(ambiguous.recommendations).not.toContainEqual(expect.objectContaining({ id: 'two' }));
 });

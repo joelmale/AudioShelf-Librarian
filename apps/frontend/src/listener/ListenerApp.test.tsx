@@ -475,7 +475,110 @@ it('captures all three preference fields as chips and offers genre normalization
       genres: ['Science Fiction'],
       authors: ['Leaf'],
       avoid: ['Scary'],
+      narrators: [],
+      avoidNarrators: [],
       hideFinished: true,
     },
+  });
+});
+
+it('suggests narrators from visible credits and submits empty preferences to clear saved choices', async () => {
+  const credited = {
+    ...shelf,
+    books: [{ ...shelf.books[0], narrators: ['Avery Read', ' Morgan Voice '] }],
+    preferences: { ...shelf.preferences, narrators: ['Previous favorite'], avoidNarrators: ['Previous exclusion'] },
+  };
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(credited))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(credited));
+  const element = await render();
+  await act(async () => element.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click());
+  const form = element.querySelector('form')!;
+  const input = form.querySelector<HTMLInputElement>('input[name=narrators]')!;
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  expect(element.textContent).toContain('Books with unknown narrators remain eligible');
+  await act(async () => {
+    input.focus();
+    setValue.call(input, 'Mor');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const option = Array.from(form.querySelectorAll<HTMLButtonElement>('[role=option] button'))
+    .find(button => button.textContent === 'Morgan Voice');
+  expect(option).toBeTruthy();
+  await act(async () => option!.click());
+  for (const name of ['Previous favorite', 'Previous exclusion', 'Morgan Voice']) {
+    await act(async () => form.querySelector<HTMLButtonElement>(`[aria-label="Remove ${name}"]`)!.click());
+  }
+  await act(async () => form.requestSubmit());
+  const save = fetchMock.mock.calls.find(([url]) => url === '/api/listener/change')!;
+  expect(JSON.parse(String(save[1]!.body))).toEqual({
+    type: 'preferences', preferences: { ...shelf.preferences, narrators: [], avoidNarrators: [] },
+  });
+});
+
+it('shows ordered series picks with credits and progress, and searches visible metadata in Library and Saved', async () => {
+  const book = { ...shelf.books[0], id: 'volume-2', title: 'Fogbound', saved: true, progress: 0.27,
+    narrators: ['Avery Read'], series: 'Harbor Stories', seriesSequence: 2 };
+  const other = { ...shelf.books[0], id: 'other', title: 'Forest Road', series: 'Woodland', seriesSequence: 1 };
+  const withSeries = { ...shelf, books: [other, book], nextInSeries: [book.id, 'no-longer-visible', other.id],
+    recommendations: [{ id: book.id, reason: 'Favorite narrator' }] };
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(withSeries))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(withSeries));
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(button => button.textContent === label)!.click());
+  const firstCard = () => element.querySelector('article')!;
+  expect(firstCard().textContent).toContain('Favorite narrator');
+  expect(firstCard().textContent).toContain('27% played');
+  await click('Next in series');
+  expect(Array.from(element.querySelectorAll('article h2'), title => title.textContent)).toEqual(['Fogbound', 'Forest Road']);
+  expect(firstCard().textContent).toContain('Next in your series');
+  expect(firstCard().textContent).toContain('27% played');
+  expect(firstCard().textContent).toContain('Narrated by Avery Read');
+  expect(firstCard().textContent).toContain('Harbor Stories · Book 2');
+  await act(async () => firstCard().querySelector<HTMLButtonElement>('button[title="More like this"]')!.click());
+  expect(fetchMock.mock.calls.filter(([url]) => url === '/api/listener/shown')).toHaveLength(1);
+  expect(JSON.parse(String(fetchMock.mock.calls.at(-1)![1]!.body)))
+    .toEqual({ type: 'vote', bookId: book.id, verdict: 'accepted' });
+  for (const [tab, term] of [['Library', 'Avery Read'], ['Saved', 'Harbor Stories']]) {
+    await click(tab);
+    const input = element.querySelector<HTMLInputElement>('[aria-label="Search books"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, term);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(Array.from(element.querySelectorAll('article h2'), title => title.textContent)).toEqual(['Fogbound']);
+  }
+});
+
+it('shows a next-in-series empty state for an older shelf response', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  const element = await render();
+  await act(async () =>
+    Array.from(element.querySelectorAll('button')).find(button => button.textContent === 'Next in series')!.click());
+  expect(element.textContent).toContain('No next volumes found');
+  expect(element.querySelector('article')).toBeNull();
+});
+
+it('saves narrator names with commas directly from uncommitted form fields', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(shelf));
+  const element = await render();
+  await act(async () => element.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click());
+  const form = element.querySelector('form')!;
+  await act(async () => {
+    for (const [name, value] of [['narrators', 'Bray, R.C.'], ['avoidNarrators', 'Reader, A.']]) {
+      const input = form.querySelector<HTMLInputElement>(`input[name=${name}]`)!;
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  });
+  await act(async () => form.requestSubmit());
+  const save = fetchMock.mock.calls.find(([url]) => url === '/api/listener/change')!;
+  expect(JSON.parse(String(save[1]!.body)).preferences).toEqual({
+    ...shelf.preferences, narrators: ['Bray, R.C.'], avoidNarrators: ['Reader, A.'],
   });
 });

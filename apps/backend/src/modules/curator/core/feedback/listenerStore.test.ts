@@ -129,3 +129,33 @@ it('prunes only old unseen picks for this listener', () => {
   expect(trace(displayed)).toMatchObject({ shown_at: 2 });
   expect(trace(foreign)).toBeDefined();
 });
+
+it('keeps narrator choices across legacy updates without changing the old preferences document', () => {
+  const base = { genres: [], authors: [], hideFinished: true, avoid: [] };
+  a.change({ type: 'preferences', preferences: {
+    ...base, narrators: ['Lake'], avoidNarrators: ['Ocean'],
+  } }, 1);
+  const stored = db.prepare('SELECT preferences FROM listener_profiles').get() as { preferences: string };
+  expect(JSON.parse(stored.preferences)).toEqual(base);
+  db.exec(listenerSchema);
+  const reopened = new ListenerStore(db, 'server', 'a');
+  reopened.change({ type: 'preferences', preferences: { ...base, genres: ['Mystery'] } }, 2);
+  expect(reopened.read(all).preferences).toMatchObject({
+    genres: ['Mystery'], narrators: ['Lake'], avoidNarrators: ['Ocean'],
+  });
+  expect(new ListenerStore(db, 'another', 'a').read(all).preferences).toMatchObject({
+    narrators: [], avoidNarrators: [],
+  });
+  reopened.change({ type: 'preferences', preferences: { ...base, narrators: [] } }, 3);
+  expect(a.read(all).preferences).toMatchObject({ narrators: [], avoidNarrators: ['Ocean'] });
+  reopened.change({ type: 'preferences', preferences: { ...base, avoidNarrators: [] } }, 4);
+  expect(a.read(all).preferences).toMatchObject({ narrators: [], avoidNarrators: [] });
+});
+
+it('rolls back base preference changes if writing narrator choices fails', () => {
+  db.exec("CREATE TRIGGER fail_names BEFORE INSERT ON listener_narrator_preferences BEGIN SELECT RAISE(ABORT,'failure'); END");
+  expect(() => a.change({ type: 'preferences', preferences: {
+    authors: ['Author'], genres: [], avoid: [], hideFinished: false, narrators: ['Reader'],
+  } }, 1)).toThrow('failure');
+  expect(a.read(all).preferences).toMatchObject({ authors: [], narrators: [], hideFinished: true });
+});

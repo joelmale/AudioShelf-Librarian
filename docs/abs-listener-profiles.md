@@ -20,7 +20,18 @@ Listener endpoints live under `/api/listener`. The server sends credentials only
 
 SQLite keeps separate profile, progress, session and choice records keyed by the verified ABS user ID and canonical server URL. A rename keeps the same identity. Legacy activity has no verifiable owner and remains outside these profiles. The listener portal never reads shared chat, acquisition, candidate intent or recommendation history. It intersects the active catalog with the current user's [ABS-visible items](https://audiobookshelf.org/docs/documentation/server-management/user-management/) before scoring. An empty result stays empty.
 
-Favorite authors and genres boost exact case-insensitive matches. Avoided genres, rejected books and optionally completed books stay out of picks. Each listener can change or clear a vote in Library. Bookmarks are independent of votes. The existing multi-cluster taste engine uses explicit votes and progress-derived signals. Five distinct positive embedded titles are needed. Without a profile the portal uses the declared preferences and recent additions.
+Favorite authors and genres boost exact case-insensitive matches. Avoided genres, rejected books and optionally completed books stay out of picks. Each listener can change or clear a vote in Library. Bookmarks are independent of votes. The existing multi-cluster taste engine uses explicit votes and progress-derived signals. Five distinct positive embedded titles are needed. Before a taste profile is available, declared preferences, series progress and recent additions can already influence the order.
+
+## Narrators and series
+
+In **Preferences**, select a visible narrator credit or type a name and press Enter. Use **Favorite narrators** to boost any matching performance once. **Narrators to leave out** excludes an edition if any credited narrator matches, even when another is a favorite. Unknown credits stay eligible. Names match in full, ignoring case and extra spaces. Library and Saved search include narrators and series.
+
+The listener database stores both lists in `listener_narrator_preferences` so older releases can still read the original preferences document. Omitting a list preserves it. Sending an empty list clears it. A credit containing a comma can be saved as one name. ABS sync can already have split a comma-delimited source credit, so check the names on the card.
+
+**Next in series** shows the next available whole-number volume immediately after the highest confirmed finish for each series. It uses the first recorded series and author credit on visible books. A nearly complete listen can affect taste, but only the ABS finished flag advances the series. Rejected finishes, conflicting titles at the same position and missing numbers cannot establish the next pick. If the next volume is unavailable or filtered out, the shelf waits for it. A missing or fractional position never advances the sequence.
+
+**For you** also boosts those continuations. New series start at book one and later numbered volumes stay out of picks until the listener advances. Both views choose one eligible edition per matching title, author, series and position after applying exclusions. Rejecting one edition leaves other editions eligible. Library still shows all accessible editions. The Apple Books results in Scout lack verified narrator credits and series numbers, so these rules apply to library recommendations.
+
 
 ## How listener feedback affects picks
 
@@ -32,13 +43,15 @@ The following are provisional limits for the listener shelf, measured from a neu
 | --- | ---: |
 | Favorite author | +0.25 |
 | Favorite genre | +0.25 |
+| Favorite narrator, once per book | +0.25 |
+| Next in series | +0.20 |
 | Similarity to explicit likes or dislikes | +0.20 or −0.20 |
 | Similarity to finished or nearly finished books | +0.05 |
 | Similarity to a book left idle for at least 60 days | −0.025 before decay |
 
 The two sources are clustered separately. Recency has a 180-day half-life. Idle signals are weaker for later pauses and vanish on resumed playback after sync. A book at least 90% complete counts as a positive. Pausing alone never excludes a book. The Hide finished choice uses the ABS completion flag. A direct rejection excludes that title from picks independently of similarity scoring.
 
-The listener service stores each issued list under a random ID with an ordered set of titles, zero-based ranks and scores. A visible For you tab acknowledges the list once. If that request fails, a vote confirms the comparison set in the same transaction as the vote. Unseen rows expire on the next list creation for that listener after a day. Displayed rows remain for evaluation. A list acknowledgment indicates a rendered list, not which individual cards the listener read. Library and Saved votes affect taste without crediting a list. A bookmark alone never trains taste.
+The listener service stores each issued list under a random ID with an ordered set of titles, zero-based ranks and scores. A visible For you tab acknowledges the list once. If that request fails, a vote confirms the comparison set in the same transaction as the vote. Unseen rows expire on the next list creation for that listener after a day. Displayed rows remain for evaluation. A list acknowledgment indicates a rendered list, not which individual cards the listener read. Library, Saved and Next in series votes affect taste without crediting the For you list. A bookmark alone never trains taste.
 
 ## Listener Scout
 

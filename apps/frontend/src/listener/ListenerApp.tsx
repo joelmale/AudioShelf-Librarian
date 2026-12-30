@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, Headphones, RefreshCw, SlidersHorizontal, ThumbsDown, ThumbsUp } from 'lucide-react';
-import { ChipInput, appendChipTerms } from './ChipInput.js';
+import { ChipInput, appendChipTerm, appendChipTerms } from './ChipInput.js';
 import './listener.css';
 
-type Preferences = { genres: string[]; authors: string[]; avoid: string[]; hideFinished: boolean };
+type Preferences = {
+  genres: string[]; authors: string[]; avoid: string[]; hideFinished: boolean;
+  narrators?: string[]; avoidNarrators?: string[];
+};
 type Book = {
   id: string; title: string; author: string | null; genres: string[];
+  narrators?: string[]; series?: string | null; seriesSequence?: number | null;
   saved: boolean; fromScout: boolean; verdict: 'accepted' | 'rejected' | null; finished: boolean; progress: number;
 };
 type Shelf = {
@@ -17,6 +21,7 @@ type Shelf = {
   };
   slateId: string;
   books: Book[]; recommendations: { id: string; reason: string }[];
+  nextInSeries?: string[];
 };
 
 function post(path: string, body: object, binding?: string) {
@@ -32,16 +37,20 @@ function PreferencesForm({
   initial,
   libraryGenres,
   libraryAuthors,
+  libraryNarrators,
   save,
 }: {
   initial: Preferences;
   libraryGenres: readonly string[];
   libraryAuthors: readonly string[];
+  libraryNarrators: readonly string[];
   save: (p: Preferences) => void;
 }) {
   const [genres, setGenres] = useState<string[]>(initial.genres);
   const [authors, setAuthors] = useState<string[]>(initial.authors);
   const [avoid, setAvoid] = useState<string[]>(initial.avoid);
+  const [narrators, setNarrators] = useState<string[]>(initial.narrators ?? []);
+  const [avoidNarrators, setAvoidNarrators] = useState<string[]>(initial.avoidNarrators ?? []);
 
   return <form className="ls-panel ls-form" onSubmit={event => {
     event.preventDefault();
@@ -52,11 +61,13 @@ function PreferencesForm({
       genres: merge(genres, 'genres'),
       authors: merge(authors, 'authors'),
       avoid: merge(avoid, 'avoid'),
+      narrators: appendChipTerm(narrators, String(data.get('narrators') ?? '')).values,
+      avoidNarrators: appendChipTerm(avoidNarrators, String(data.get('avoidNarrators') ?? '')).values,
       hideFinished: data.has('hide'),
     });
   }}>
     <h2>Listening preferences</h2>
-    <p>Press Enter or type a comma to create a label. Common genre names like Sci-Fi or Scary match automatically.</p>
+    <p>Press Enter to add a label. You can also separate genres and authors with commas. Common genre names like Sci-Fi or Scary match automatically.</p>
     <ChipInput
       name="genres"
       label="Favorite genres"
@@ -84,6 +95,23 @@ function PreferencesForm({
       libraryGenres={libraryGenres}
       normalizeGenre
       placeholder="Horror"
+    />
+    <p>Enter one narrator name at a time and press Enter to add it. Narrator preferences apply to library picks. Books with unknown narrators remain eligible. Scout’s Apple Books search can’t verify narrator credits.</p>
+    <ChipInput
+      name="narrators"
+      label="Favorite narrators"
+      values={narrators}
+      onChange={setNarrators}
+      suggestions={libraryNarrators}
+      splitOnComma={false}
+    />
+    <ChipInput
+      name="avoidNarrators"
+      label="Narrators to leave out"
+      values={avoidNarrators}
+      onChange={setAvoidNarrators}
+      suggestions={libraryNarrators}
+      splitOnComma={false}
     />
     <label><input type="checkbox" name="hide" defaultChecked={initial.hideFinished} /> Hide finished books from picks</label>
     <button className="ls-primary">Save preferences</button>
@@ -294,6 +322,8 @@ function Collection({ shelf, change, shown, denied, forget }: {
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(24);
   const picks = tab === 'For you';
+  const seriesPicks = tab === 'Next in series';
+  const searchable = tab === 'Library' || tab === 'Saved';
   const { binding, slateId, recommendations } = shelf;
   useEffect(() => {
     if (!picks || !recommendations.length) return;
@@ -305,26 +335,40 @@ function Collection({ shelf, change, shown, denied, forget }: {
     return () => document.removeEventListener('visibilitychange', report);
   }, [picks, recommendations.length, slateId, binding, shown]);
   const byId = new Map(shelf.books.map(b => [b.id, b]));
-  const list = tab === 'Scout' ? [] : picks ? shelf.recommendations.map(r => ({ book: byId.get(r.id)!, reason: r.reason }))
-    : shelf.books.filter(b => (tab !== 'Saved' || b.saved) &&
-      [b.title, b.author, ...b.genres].join(' ').toLowerCase().includes(search.trim().toLowerCase()))
-      .map(book => ({ book, reason: '' }));
+  const ordered = seriesPicks
+    ? (shelf.nextInSeries ?? []).map(id => ({ id, reason: 'Next in your series' }))
+    : shelf.recommendations;
+  const searchText = search.trim().toLowerCase();
+  const list = searchable
+    ? shelf.books.filter(book => (tab !== 'Saved' || book.saved) &&
+      [book.title, book.author, ...book.genres, ...(book.narrators ?? []), book.series]
+        .join(' ').toLowerCase().includes(searchText))
+      .map(book => ({ book, reason: '' }))
+    : ordered.flatMap(({ id, reason }) => {
+      const book = byId.get(id);
+      return book ? [{ book, reason }] : [];
+    });
   return <>
-    <nav aria-label="My books">{['For you', 'Library', 'Saved', 'Scout'].map(name =>
+    <nav aria-label="My books">{['For you', 'Next in series', 'Library', 'Saved', 'Scout'].map(name =>
       <button key={name} aria-pressed={name === tab} onClick={() => {
         setTab(name); setSearch(''); setLimit(24);
       }}>{name}</button>)}</nav>
     {tab === 'Scout' ? <Scout key={shelf.syncedAt} binding={binding} denied={denied} forget={forget} /> : <>
-    {!picks && <input aria-label="Search books" type="search" placeholder="Search title, author or genre"
+    {searchable && <input aria-label="Search books" type="search" placeholder="Search title, author, narrator, genre or series"
       value={search} onChange={e => { setSearch(e.target.value); setLimit(24); }} />}
-    {!list.length && <p>{tab === 'Saved' ? 'Use the bookmark on a book to save it here.'
+    {!list.length && <p>{seriesPicks ? 'No next volumes found. Finish a book in a series and sync your library to check for the next volume.'
+      : tab === 'Saved' && !searchText ? 'Use the bookmark on a book to save it here.'
       : picks ? 'No matching picks. Check your preferences or sync your library.' : 'No books found.'}</p>}
     <div className="ls-grid">{list.slice(0, limit).map(({ book, reason }) => (
       <article className="ls-panel" key={book.id}>
-        <small>{book.finished ? 'Finished' : book.progress ? Math.round(book.progress * 100) + '% played' : reason}</small>
+        {(book.finished || !!book.progress) && <small>{book.finished ? 'Finished' : Math.round(book.progress * 100) + '% played'}</small>}
+        {reason && <small>{reason}</small>}
         <h2>{book.title}</h2>
         {book.fromScout && <small>{book.verdict === 'accepted' ? 'Liked in Scout' : 'Hidden from picks in Scout'}</small>}
-        <p>{book.author}</p><small>{book.genres.slice(0, 3).join(' · ')}</small>
+        <p>{book.author}</p>
+        {!!book.narrators?.length && <small>Narrated by {book.narrators.join(', ')}</small>}
+        {book.series && <small>{book.series}{book.seriesSequence != null && ' · Book ' + book.seriesSequence}</small>}
+        <small>{book.genres.slice(0, 3).join(' · ')}</small>
         <div className="ls-tools">
           {(['accepted', 'rejected'] as const).map(verdict => {
             const active = book.verdict === verdict;
@@ -455,21 +499,26 @@ export default function ListenerApp() {
     return () => { events?.close(); window.removeEventListener('pageshow', restore); };
   }, [clear, send]);
 
-  const { libraryGenres, libraryAuthors } = useMemo(() => {
-    if (!shelf) return { libraryGenres: [] as string[], libraryAuthors: [] as string[] };
+  const { libraryGenres, libraryAuthors, libraryNarrators } = useMemo(() => {
     const genreSet = new Set<string>();
     const authorSet = new Set<string>();
-    for (const book of shelf.books) {
+    const narratorSet = new Set<string>();
+    for (const book of shelf?.books ?? []) {
       for (const genre of book.genres) {
         const trimmed = genre.trim();
         if (trimmed) genreSet.add(trimmed);
       }
       const author = book.author?.trim();
       if (author) authorSet.add(author);
+      for (const narrator of book.narrators ?? []) {
+        const name = narrator.trim();
+        if (name) narratorSet.add(name);
+      }
     }
     return {
       libraryGenres: [...genreSet].sort((a, b) => a.localeCompare(b)),
       libraryAuthors: [...authorSet].sort((a, b) => a.localeCompare(b)),
+      libraryNarrators: [...narratorSet].sort((a, b) => a.localeCompare(b)),
     };
   }, [shelf]);
 
@@ -509,6 +558,7 @@ export default function ListenerApp() {
         initial={shelf.preferences}
         libraryGenres={libraryGenres}
         libraryAuthors={libraryAuthors}
+        libraryNarrators={libraryNarrators}
         save={preferences => send('change', { type: 'preferences', preferences }, shelf.binding)}
       />
         : <Collection shelf={shelf} shown={shown} forget={body => forgetVote(body, shelf)} denied={status => {
