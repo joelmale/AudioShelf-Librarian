@@ -39,3 +39,55 @@
 .ls-grid article { display: flex; flex-direction: column; align-items: flex-start; }
 .ls-grid .ls-tools { margin-top: auto; padding-top: 20px; }
 .ls-app [role=alert] { color: #913737; padding: 12px; }
+.ls-field { display: grid; gap: 6px; }
+.ls-field > label { font-weight: 600; font-size: 14px; }
+.ls-chip-wrap { position: relative; }
+.ls-chip-box {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  min-height: 44px; padding: 6px 10px; border: 1px solid #bdcfca;
+  border-radius: 12px; background: #fff; box-sizing: border-box;
+  cursor: text;
+}
+.ls-chip-box:focus-within { border-color: #135c56; outline: 2px solid #135c5628; outline-offset: 0; }
+.ls-app .ls-chip-box input:not([type=checkbox]) {
+  flex: 1 1 120px; width: auto; min-width: 100px; min-height: 28px;
+  margin: 0; padding: 2px 4px; border: 0; border-radius: 4px;
+  background: transparent; outline: none;
+}
+.ls-chip {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%;
+  padding: 4px 6px 4px 10px; border: 1px solid #a9cac4; border-radius: 999px;
+  background: #eaf3f1; color: #124844; font-size: 13px; font-weight: 600; line-height: 1.2;
+}
+.ls-app .ls-chip button {
+  min-height: 20px; width: 20px; height: 20px; padding: 0;
+  border: 0; border-radius: 999px; background: transparent; color: #164341;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.ls-app .ls-chip button:hover { background: #cfe3df; border-color: transparent; }
+.ls-app .ls-chip button svg { width: 13px; height: 13px; }
+.ls-chip-suggestions {
+  position: absolute; z-index: 10; left: 0; right: 0; top: calc(100% + 4px);
+  list-style: none; margin: 0; padding: 4px;
+  border: 1px solid #bdcfca; border-radius: 12px; background: #fffefa;
+  box-shadow: 0 10px 26px #17333c18;
+}
+.ls-chip-suggestions li { margin: 0; padding: 0; }
+.ls-app .ls-chip-suggestions button {
+  width: 100%; min-height: 36px; padding: 6px 10px;
+  border: 0; border-radius: 8px; background: transparent; color: #17333c;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  font-weight: 500; text-align: left;
+}
+.ls-app .ls-chip-suggestions button:hover,
+.ls-chip-suggestions li[aria-selected=true] button { background: #e8f2f0; color: #124844; }
+.ls-chip-hints { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.ls-chip-hint {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 2px 4px 2px 8px; border-radius: 999px; background: #f2f6f5;
+}
+.ls-app .ls-chip-hint button {
+  min-height: 24px; padding: 2px 8px; border-radius: 999px;
+  font-size: 12px; font-weight: 600;
+}
+.ls-chip-notice { color: #913737; }

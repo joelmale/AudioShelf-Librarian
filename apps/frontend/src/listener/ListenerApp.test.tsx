@@ -287,3 +287,49 @@ it('ignores a late denial after Library receives a new list that has not yet bee
   expect(element.textContent).toContain('Coastline');
   expect(element.querySelector('[role=alert]')).toBeNull();
 });
+
+it('captures all three preference fields as chips and offers genre normalization hints', async () => {
+  const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json({
+      ...shelf,
+      preferences: { genres: ['Science Fiction'], authors: ['Leaf'], avoid: ['Scary'], hideFinished: true },
+    }));
+  const element = await render();
+  await act(async () => element.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click());
+
+  const setInput = (name: string, value: string) => {
+    const input = element.querySelector<HTMLInputElement>(`input[name=${name}]`)!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    setter.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return input;
+  };
+
+  await act(async () => {
+    setInput('genres', 'Sci-Fi,');
+    setInput('authors', 'Leaf,');
+    const avoid = setInput('avoid', 'Scary');
+    avoid.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  });
+
+  expect(element.textContent).toContain('“Sci-Fi” matches Science Fiction');
+  expect(element.textContent).toContain('“Scary” matches Horror');
+  await act(async () => {
+    Array.from(element.querySelectorAll<HTMLButtonElement>('.ls-chip-hint button'))
+      .find((b) => b.textContent === 'Use Science Fiction')!
+      .click();
+  });
+
+  await act(async () => element.querySelector('form')!.requestSubmit());
+  const saveCall = fetchMock.mock.calls.find(([url]) => url === '/api/listener/change')!;
+  expect(JSON.parse(String(saveCall[1]!.body))).toEqual({
+    type: 'preferences',
+    preferences: {
+      genres: ['Science Fiction'],
+      authors: ['Leaf'],
+      avoid: ['Scary'],
+      hideFinished: true,
+    },
+  });
+});

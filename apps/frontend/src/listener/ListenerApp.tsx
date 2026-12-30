@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, Headphones, RefreshCw, SlidersHorizontal, ThumbsDown, ThumbsUp } from 'lucide-react';
+import { ChipInput, appendChipTerms } from './ChipInput.js';
 import './listener.css';
 
 type Preferences = { genres: string[]; authors: string[]; avoid: string[]; hideFinished: boolean };
@@ -27,18 +28,63 @@ function post(path: string, body: object, binding?: string) {
   });
 }
 
-function PreferencesForm({ initial, save }: { initial: Preferences; save: (p: Preferences) => void }) {
+function PreferencesForm({
+  initial,
+  libraryGenres,
+  libraryAuthors,
+  save,
+}: {
+  initial: Preferences;
+  libraryGenres: readonly string[];
+  libraryAuthors: readonly string[];
+  save: (p: Preferences) => void;
+}) {
+  const [genres, setGenres] = useState<string[]>(initial.genres);
+  const [authors, setAuthors] = useState<string[]>(initial.authors);
+  const [avoid, setAvoid] = useState<string[]>(initial.avoid);
+
   return <form className="ls-panel ls-form" onSubmit={event => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const terms = (name: string) => String(data.get(name) ?? '').split(',').map(s => s.trim()).filter(Boolean);
-    save({ genres: terms('genres'), authors: terms('authors'), avoid: terms('avoid'), hideFinished: data.has('hide') });
+    const merge = (current: string[], name: string) =>
+      appendChipTerms(current, String(data.get(name) ?? '')).values;
+    save({
+      genres: merge(genres, 'genres'),
+      authors: merge(authors, 'authors'),
+      avoid: merge(avoid, 'avoid'),
+      hideFinished: data.has('hide'),
+    });
   }}>
     <h2>Listening preferences</h2>
-    <p>Use the names on your books, separated by commas. You can leave any field empty.</p>
-    <label>Favorite genres<input name="genres" defaultValue={initial.genres.join(', ')} placeholder="Mystery, Fantasy" /></label>
-    <label>Favorite authors<input name="authors" defaultValue={initial.authors.join(', ')} placeholder="Ursula K. Le Guin" /></label>
-    <label>Genres to leave out<input name="avoid" defaultValue={initial.avoid.join(', ')} placeholder="Horror" /></label>
+    <p>Press Enter or type a comma to create a label. Common genre names like Sci-Fi or Scary match automatically.</p>
+    <ChipInput
+      name="genres"
+      label="Favorite genres"
+      values={genres}
+      onChange={setGenres}
+      suggestions={libraryGenres}
+      libraryGenres={libraryGenres}
+      normalizeGenre
+      placeholder="Mystery, Fantasy"
+    />
+    <ChipInput
+      name="authors"
+      label="Favorite authors"
+      values={authors}
+      onChange={setAuthors}
+      suggestions={libraryAuthors}
+      placeholder="Ursula K. Le Guin"
+    />
+    <ChipInput
+      name="avoid"
+      label="Genres to leave out"
+      values={avoid}
+      onChange={setAvoid}
+      suggestions={libraryGenres}
+      libraryGenres={libraryGenres}
+      normalizeGenre
+      placeholder="Horror"
+    />
     <label><input type="checkbox" name="hide" defaultChecked={initial.hideFinished} /> Hide finished books from picks</label>
     <button className="ls-primary">Save preferences</button>
   </form>;
@@ -340,6 +386,24 @@ export default function ListenerApp() {
     return () => { events?.close(); window.removeEventListener('pageshow', restore); };
   }, [clear, send]);
 
+  const { libraryGenres, libraryAuthors } = useMemo(() => {
+    if (!shelf) return { libraryGenres: [] as string[], libraryAuthors: [] as string[] };
+    const genreSet = new Set<string>();
+    const authorSet = new Set<string>();
+    for (const book of shelf.books) {
+      for (const genre of book.genres) {
+        const trimmed = genre.trim();
+        if (trimmed) genreSet.add(trimmed);
+      }
+      const author = book.author?.trim();
+      if (author) authorSet.add(author);
+    }
+    return {
+      libraryGenres: [...genreSet].sort((a, b) => a.localeCompare(b)),
+      libraryAuthors: [...authorSet].sort((a, b) => a.localeCompare(b)),
+    };
+  }, [shelf]);
+
   return <main className="ls-app" aria-busy={busy}>
     <header><strong><Headphones />AudioShelf</strong>
       {(shelf || unconfirmed) && <button disabled={busy} onClick={() => send('logout', {}, shelf?.binding)}>Sign out</button>}</header>
@@ -372,7 +436,12 @@ export default function ListenerApp() {
           <button aria-expanded={editing} onClick={() => setEditing(!editing)}><SlidersHorizontal />Preferences</button>
         </div>
       </section>
-      {editing ? <PreferencesForm initial={shelf.preferences} save={preferences => send('change', { type: 'preferences', preferences }, shelf.binding)} />
+      {editing ? <PreferencesForm
+        initial={shelf.preferences}
+        libraryGenres={libraryGenres}
+        libraryAuthors={libraryAuthors}
+        save={preferences => send('change', { type: 'preferences', preferences }, shelf.binding)}
+      />
         : <Collection shelf={shelf} shown={shown} forget={body => forgetVote(body, shelf)} denied={status => {
           clear();
           setUnconfirmed(status !== 401);

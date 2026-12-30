@@ -1,6 +1,13 @@
 import type { CuratorDb } from '../db.js';
-import type { Book } from '../types.js';
+import type { Book, BookTag } from '../types.js';
 import type { resolveScoutVotes } from './listenerScout.js';
+import {
+  MIN_BOOK_TAG_CONFIDENCE,
+  buildGenreAliasLookup,
+  compileGenrePreferences,
+  findMatchingGenreLabel,
+  matchesAnyGenre,
+} from './genreMatching.js';
 import { applyImplicitFeedback } from './listeningSignals.js';
 import { listenerTaste } from './tasteProfile.js';
 import { EmbeddingStore } from '../retrieval/embeddings.js';
@@ -15,6 +22,18 @@ export function listenerShelf(db: CuratorDb, state: ReturnType<typeof resolveSco
   const { votes, progress, saved, syncedAt, preferences } = state;
   const allowed = new Set(books.map(b => b.id));
   const store = new EmbeddingStore(db.getAllBookEmbeddings(model || undefined).filter(e => allowed.has(e.bookId)));
+  const aliasLookup = buildGenreAliasLookup(db);
+  const bookTagsByBookId = new Map<string, BookTag[]>();
+  for (const tag of db.getAllBookTags()) {
+    if (!allowed.has(tag.bookId)) continue;
+    if ((tag.category !== 'genre' && tag.category !== 'mood') || tag.confidence < MIN_BOOK_TAG_CONFIDENCE) continue;
+    let list = bookTagsByBookId.get(tag.bookId);
+    if (!list) {
+      list = [];
+      bookTagsByBookId.set(tag.bookId, list);
+    }
+    list.push(tag);
+  }
   const feedback = [...votes];
   // Explicit feedback wins over inferred signals, even on a finished book.
   // Rebuilding on read clears any stale abandonment after playback resumes.
@@ -24,18 +43,18 @@ export function listenerShelf(db: CuratorDb, state: ReturnType<typeof resolveSco
   const profile = listenerTaste({ feedback, progress, store, now });
   const verdicts = new Map(votes.map(v => [v.bookId, v.verdict]));
   const playback = new Map(progress.map(p => [p.bookId, p]));
-  const genres = new Set(preferences.genres.map(normalize));
+  const genres = compileGenrePreferences(preferences.genres, aliasLookup);
   const authors = new Set(preferences.authors.map(normalize));
-  const avoid = new Set(preferences.avoid.map(normalize));
+  const avoid = compileGenrePreferences(preferences.avoid, aliasLookup);
   const candidates = books.filter(b =>
     verdicts.get(b.id) !== 'rejected' && !(preferences.hideFinished && playback.get(b.id)?.isFinished)
-    && !b.genres.some(g => avoid.has(normalize(g))));
+    && !matchesAnyGenre(b.genres, bookTagsByBookId.get(b.id), avoid, aliasLookup));
   const ranked = rankBooks({
     candidates, weights: { semantic: 0, tag: 0, reception: 0, taste: profile.summary.available ? 0.5 : 0 },
     tastePrior: book => profile.scoreFor(book.id),
   }, db).map(({ book, score, components }) => {
     const author = !!book.author && authors.has(normalize(book.author));
-    const genre = book.genres.find(g => genres.has(normalize(g)));
+    const genre = findMatchingGenreLabel(book.genres, bookTagsByBookId.get(book.id), genres, aliasLookup);
     return {
       id: book.id, title: book.title, added: book.absAddedAt ?? 0,
       score: score + (author ? 0.25 : 0) + (genre ? 0.25 : 0),

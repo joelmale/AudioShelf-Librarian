@@ -1,7 +1,13 @@
+import type { GenreAliasLookup } from '@audioshelf/shared';
 import { z } from 'zod';
 import { externalBookKey, normalizeForMatching } from '../externalKey.js';
 import type { ScoutBook } from '../externalAudiobookLookup.js';
 import type { Book } from '../types.js';
+import {
+  compileGenrePreferences,
+  extractBookGenreKeys,
+  matchesAnyGenre,
+} from './genreMatching.js';
 import type { ListenerStore } from './listenerStore.js';
 import { deriveImplicitSignal } from './listeningSignals.js';
 import type { ScoutVote } from './scoutStore.js';
@@ -67,11 +73,11 @@ export function resolveScoutVotes(books: ReadonlyArray<Pick<Book, 'id' | 'title'
 // Use only visible library metadata and this listener's current choices.
 // External titles have no library vectors. Match known attributes directly.
 export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType<typeof resolveScoutVotes>,
-  maxHours: number | undefined, now: number): ScoutPick[] {
+  maxHours: number | undefined, now: number, aliasLookup?: GenreAliasLookup): ScoutPick[] {
   const { preferences, progress, owned, scout: votes } = state;
   const authors = new Set(preferences.authors.map(term));
-  const genres = new Set(preferences.genres.map(term));
-  const avoid = new Set(preferences.avoid.map(term));
+  const genres = compileGenrePreferences(preferences.genres, aliasLookup);
+  const avoid = compileGenrePreferences(preferences.avoid, aliasLookup);
   const unknownAuthors = new Set(books.filter(b => !b.author?.trim()).map(b => normalizeForMatching(b.title)));
   const explicit = new Map(state.votes.map(v => [v.bookId, v.verdict]));
   const playback = new Map(progress.map(p => [p.bookId, p]));
@@ -80,7 +86,9 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
   const heard = new Set<string>();
   function learn(author: string | null, labels: string[], weight: number) {
     if (author) authorVotes.set(term(author), (authorVotes.get(term(author)) ?? 0) + weight);
-    for (const label of new Set(labels.map(term))) genreVotes.set(label, (genreVotes.get(label) ?? 0) + weight);
+    for (const key of extractBookGenreKeys(labels, undefined, aliasLookup)) {
+      genreVotes.set(key, (genreVotes.get(key) ?? 0) + weight);
+    }
   }
   for (const book of books) {
     // Scout retains the original author and genre, even if ABS uses different
@@ -106,7 +114,7 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
     if (!work || owned.has(work) || unknownAuthors.has(normalizeForMatching(title))) continue;
     if (seen.has(providerId) || works.has(work)) continue;
     if (maxHours !== undefined && (durationSeconds === null || durationSeconds > maxHours * 3600)) continue;
-    if (avoid.size && (!genre || avoid.has(term(genre)))) continue;
+    if (avoid.size && (!genre || matchesAnyGenre([genre], undefined, avoid, aliasLookup))) continue;
     const matches = votes.filter(v => v.providerId === providerId || v.work === work);
     if (matches.some(v => v.verdict === 'rejected')) continue;
     seen.add(providerId);
@@ -114,9 +122,11 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
 
     const name = term(author);
     const favorite = authors.has(name);
-    const preferred = !!genre && genres.has(term(genre));
+    const preferred = !!genre && matchesAnyGenre([genre], undefined, genres, aliasLookup);
     const byAuthor = Math.sign(authorVotes.get(name) ?? 0);
-    const byGenre = Math.sign(genreVotes.get(term(genre ?? '')) ?? 0);
+    const byGenre = genre
+      ? Math.sign([...extractBookGenreKeys([genre], undefined, aliasLookup)].reduce((sum, key) => sum + (genreVotes.get(key) ?? 0), 0))
+      : 0;
     const familiar = !authorVotes.has(name) && heard.has(name);
     const liked = matches.length > 0;
     // Provider relevance remains the baseline. No number of completions
