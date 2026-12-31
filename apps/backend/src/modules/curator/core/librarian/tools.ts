@@ -49,6 +49,7 @@ import { z } from 'zod';
 
 import type { BookQueryFilters, CuratorDb, TagCoverageReport } from '../db.js';
 import { AppError, NotFoundError } from '../errors.js';
+import { buildMultiBookSeriesSet, isEffectivelyStandalone } from '../seriesUtils.js';
 import type { EmbeddingCreator } from '../retrieval/embeddings.js';
 import { EmbeddingStore } from '../retrieval/embeddings.js';
 import { findSimilar, type SimilarBook } from '../retrieval/findSimilar.js';
@@ -167,14 +168,18 @@ interface PostQueryFilterInput {
   publishedTo?: number;
 }
 
-function applyPostQueryFilters(books: readonly Book[], input: PostQueryFilterInput): Book[] {
+function applyPostQueryFilters(
+  books: readonly Book[],
+  input: PostQueryFilterInput,
+  multiBookSeries?: ReadonlySet<string>,
+): Book[] {
   const minSec = input.minDurationHours !== undefined ? input.minDurationHours * 3600 : undefined;
   const maxSec = input.maxDurationHours !== undefined ? input.maxDurationHours * 3600 : undefined;
   return books.filter((b) => {
     if (minSec !== undefined && (b.durationSeconds === null || b.durationSeconds < minSec)) return false;
     if (maxSec !== undefined && (b.durationSeconds === null || b.durationSeconds > maxSec)) return false;
-    if (input.series === 'standalone' && b.series !== null) return false;
-    if (input.series === 'in-series' && b.series === null) return false;
+    if (input.series === 'standalone' && !isEffectivelyStandalone(b, multiBookSeries)) return false;
+    if (input.series === 'in-series' && isEffectivelyStandalone(b, multiBookSeries)) return false;
     if (input.publishedFrom !== undefined && (b.publishedYear === null || b.publishedYear < input.publishedFrom)) return false;
     if (input.publishedTo !== undefined && (b.publishedYear === null || b.publishedYear > input.publishedTo)) return false;
     return true;
@@ -230,7 +235,10 @@ function searchLibrary(deps: LibrarianToolDeps, input: SearchLibraryInput): Sear
   if (input.category) filters.category = input.category;
   if (input.minConfidence !== undefined) filters.minConfidence = input.minConfidence;
 
-  const books = applyPostQueryFilters(deps.db.queryBooks(filters).books, input);
+  const multiBookSeries = input.series === 'standalone' || input.series === 'in-series'
+    ? buildMultiBookSeriesSet(deps.db.getAllBooks())
+    : undefined;
+  const books = applyPostQueryFilters(deps.db.queryBooks(filters).books, input, multiBookSeries);
   const limit = input.limit ?? 100;
   return {
     total: books.length,
@@ -470,7 +478,10 @@ async function searchSemantic(deps: LibrarianToolDeps, input: SearchSemanticInpu
   if (resolved.excludeTags) filters.excludeTags = resolved.excludeTags;
   if (input.trustedOnly !== undefined) filters.trustedOnly = input.trustedOnly;
 
-  const candidates = applyPostQueryFilters(queryAllBooks(deps.db, filters), input);
+  const multiBookSeries = input.series === 'standalone' || input.series === 'in-series'
+    ? buildMultiBookSeriesSet(deps.db.getAllBooks())
+    : undefined;
+  const candidates = applyPostQueryFilters(queryAllBooks(deps.db, filters), input, multiBookSeries);
   const preferredTags = resolved.preferredTags;
 
   // '' means "unconfigured" (see LibrarianToolDeps) — no model to embed the

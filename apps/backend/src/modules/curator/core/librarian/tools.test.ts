@@ -183,6 +183,37 @@ describe('search_library', () => {
     expect(long.books.map((b: { id: string }) => b.id)).toEqual(['s2']);
   });
 
+  it('includes self-titled standalones and excludes self-titled Book 1s using full-library sibling context', async () => {
+    const db = makeDb();
+    // Self-titled standalone artifact (no siblings in library).
+    addBook(db, { id: 'self-solo', title: "Childhood's End", series: "Childhood's End", seriesSequence: null });
+    db.replaceBookTags('self-solo', [{ tag: 'sci-fi', category: 'genre', confidence: 0.9, source: 'vocab' }], Date.now());
+    // Genuine self-titled Book 1 whose sibling volume is NOT tagged 'sci-fi'.
+    addBook(db, { id: 'dune-1', title: 'Dune', series: 'Dune', seriesSequence: null });
+    db.replaceBookTags('dune-1', [{ tag: 'sci-fi', category: 'genre', confidence: 0.9, source: 'vocab' }], Date.now());
+    addBook(db, { id: 'dune-2', title: 'Dune Messiah', series: 'Dune', seriesSequence: 2 });
+
+    const libStandalone = callTool('search_library', deps(db), { tag: 'sci-fi', series: 'standalone' });
+    expect(libStandalone.books.map((b: { id: string }) => b.id)).toEqual(['self-solo']);
+
+    const libInSeries = callTool('search_library', deps(db), { tag: 'sci-fi', series: 'in-series' });
+    expect(libInSeries.books.map((b: { id: string }) => b.id)).toEqual(['dune-1']);
+
+    const semStandalone = await callTool('search_semantic', deps(db), {
+      query: 'classic sci-fi',
+      allTags: [{ tag: 'sci-fi', category: 'genre' }],
+      series: 'standalone',
+    });
+    expect(semStandalone.results.map((r: { book: { id: string } }) => r.book.id)).toEqual(['self-solo']);
+
+    const semInSeries = await callTool('search_semantic', deps(db), {
+      query: 'classic sci-fi',
+      allTags: [{ tag: 'sci-fi', category: 'genre' }],
+      series: 'in-series',
+    });
+    expect(semInSeries.results.map((r: { book: { id: string } }) => r.book.id)).toEqual(['dune-1']);
+  });
+
   it('attaches libraryCoverage when coverage is materially low (via the shared coverage module)', () => {
     const db = makeDb();
     for (const id of ['c1', 'c2', 'c3', 'c4']) addBook(db, { id, title: `Book ${id}` });
