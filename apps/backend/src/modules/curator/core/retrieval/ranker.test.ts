@@ -276,3 +276,77 @@ describe('rankBooks', () => {
     expect(DEFAULT_WEIGHTS).toEqual({ semantic: 0.55, tag: 0.35, reception: 0.1, taste: 0 });
   });
 });
+
+describe('mood synonym alignment without denominator inflation', () => {
+  it('credits mood:philosophical for mood:meditative at 0.85 without diluting exact matches or crossing categories', () => {
+    const db = new CuratorDb(':memory:');
+    try {
+      const exact = { id: 'exact', title: 'Exact', author: null, series: null, seriesSequence: null, durationSeconds: null, publishedYear: null, genres: [], description: null, coverPath: null, absAddedAt: null, lastSyncedAt: 1 };
+      const syn = { ...exact, id: 'syn', title: 'Synonym' };
+      const both = { ...exact, id: 'both', title: 'Both' };
+      const wrongCat = { ...exact, id: 'wrong', title: 'Wrong Category' };
+      const openSyn = { ...exact, id: 'open-syn', title: 'Open Synonym' };
+      for (const b of [exact, syn, both, wrongCat, openSyn]) db.upsertBook(b);
+
+      db.replaceBookTags('exact', [{ tag: 'meditative', category: 'mood', confidence: 1, source: 'vocab' }], 1);
+      db.replaceBookTags('syn', [{ tag: 'philosophical', category: 'mood', confidence: 1, source: 'vocab' }], 1);
+      db.replaceBookTags('both', [
+        { tag: 'meditative', category: 'mood', confidence: 1, source: 'vocab' },
+        { tag: 'philosophical', category: 'mood', confidence: 1, source: 'vocab' },
+      ], 1);
+      db.replaceBookTags('wrong', [{ tag: 'philosophical', category: 'genre', confidence: 1, source: 'vocab' }], 1);
+      db.replaceBookTags('open-syn', [{ tag: 'philosophical', category: 'mood', confidence: 1, source: 'llm-open' }], 1);
+
+      const ranked = rankBooks(
+        {
+          candidates: [exact, syn, both, wrongCat, openSyn],
+          preferredTags: [{ tag: 'meditative', category: 'mood', weight: 1 }],
+          weights: { semantic: 0, tag: 1, reception: 0, taste: 0 },
+        },
+        db,
+      );
+
+      const byId = new Map(ranked.map((r) => [r.book.id, r]));
+      expect(byId.get('exact')!.components.tag).toBeCloseTo(1, 6);
+      expect(byId.get('both')!.components.tag).toBeCloseTo(1, 6);
+      expect(byId.get('syn')!.components.tag).toBeCloseTo(0.85, 6);
+      expect(byId.get('syn')!.matchedTags).toEqual(['philosophical']);
+      expect(byId.get('open-syn')!.components.tag).toBeCloseTo(0.425, 6);
+      expect(byId.get('wrong')!.components.tag).toBe(0);
+
+      // Unqualified query tag still must NOT credit non-mood category synonyms.
+      const unqualified = rankBooks(
+        {
+          candidates: [wrongCat, syn],
+          preferredTags: [{ tag: 'meditative', weight: 1 }],
+          weights: { semantic: 0, tag: 1, reception: 0, taste: 0 },
+        },
+        db,
+      );
+      const unqById = new Map(unqualified.map((r) => [r.book.id, r]));
+      expect(unqById.get('wrong')!.components.tag).toBe(0);
+      expect(unqById.get('syn')!.components.tag).toBeCloseTo(0.85, 6);
+
+      // Multiple synonyms pick the highest-value match without double counting.
+      const multiSyn = { ...exact, id: 'multi-syn', title: 'Multi Syn' };
+      db.upsertBook(multiSyn);
+      db.replaceBookTags('multi-syn', [
+        { tag: 'reflective', category: 'mood', confidence: 0.4, source: 'vocab' },
+        { tag: 'philosophical', category: 'mood', confidence: 0.9, source: 'vocab' },
+      ], 1);
+      const multiRanked = rankBooks(
+        {
+          candidates: [multiSyn],
+          preferredTags: [{ tag: 'meditative', category: 'mood', weight: 1 }],
+          softExcludeTags: [{ tag: 'meditative', category: 'mood', weight: 0.5 }],
+          weights: { semantic: 0, tag: 1, reception: 0, taste: 0 },
+        },
+        db,
+      );
+      expect(multiRanked[0]!.matchedTags).toEqual(['philosophical']);
+      expect(multiRanked[0]!.components.tag).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+});

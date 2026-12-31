@@ -21,6 +21,7 @@ import { resolveDescription } from '../enrichment/descriptionText.js';
 import { TAG_CATEGORIES, type Book, type BookEntity, type GeneratedTag, type TagCategory } from '../types.js';
 import { canonicalizeTags, type CanonicalTag } from './canonicalize.js';
 import { groundEntityTags } from './ground.js';
+import { filterContradictoryTags } from './precisionGuardrails.js';
 
 const ENTITY_CATEGORIES = new Set<TagCategory>(['character', 'setting']);
 
@@ -62,7 +63,9 @@ export function composeBookTags(book: Book, llmTags: GeneratedTag[], db: Curator
       !suppressed.has(`${t.category}\u0000${t.tag}`)
   );
 
-  return [...derived, ...rest];
+  const filtered = filterContradictoryTags(book, rest).kept;
+
+  return [...derived, ...filtered];
 }
 
 /**

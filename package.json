@@ -24,6 +24,7 @@
     "acceptance:retrieval": "tsx scripts/curator-retrieval-acceptance.ts",
     "eval:ranking:synthetic": "tsx scripts/curator-offline-eval.ts",
     "audit:metadata": "tsx scripts/curator-metadata-audit.ts",
+    "audit:tags": "tsx scripts/curator-tag-audit.ts",
     "ui:browser": "node scripts/ui-browser.mjs"
   },
   "devDependencies": {

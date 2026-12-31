@@ -197,3 +197,55 @@ describe('resolveSingleTag', () => {
     expect(resolveSingleTag(db, 'mystery', 'genre')).toEqual({ tag: 'mystery', note: null });
   });
 });
+
+describe('mood synonym resolution', () => {
+  it('attaches present mood synonyms on preferredTags without extra rows, expands anyTags, and leaves allTags/excludeTags strict', () => {
+    const db = keyWestLibrary();
+    db.setVocabTermStatus('meditative', 'mood', 'seed', Date.now());
+    db.setVocabTermStatus('philosophical', 'mood', 'promoted', Date.now());
+    db.upsertBook({
+      id: 'phil-seed', title: 'Solaris', author: 'Lem', series: null, seriesSequence: null,
+      durationSeconds: 3600, publishedYear: 1961, genres: ['Sci-Fi'], description: null,
+      coverPath: null, absAddedAt: 1, lastSyncedAt: 1,
+    });
+    db.replaceBookTags('phil-seed', [
+      { tag: 'meditative', category: 'mood', confidence: 0.9, source: 'vocab' },
+      { tag: 'philosophical', category: 'mood', confidence: 0.9, source: 'vocab' },
+    ], 1);
+
+    const resolved = resolveTagFilters(db, {
+      preferredTags: [{ tag: 'meditative', category: 'mood', weight: 2 }],
+      softExcludeTags: [{ tag: 'meditative', category: 'mood' }],
+      anyTags: [{ tag: 'meditative', category: 'mood' }],
+      allTags: [{ tag: 'meditative', category: 'mood' }],
+      excludeTags: [{ tag: 'meditative', category: 'mood' }],
+    });
+
+    expect(resolved.preferredTags).toHaveLength(1);
+    expect(resolved.preferredTags![0]).toEqual({
+      tag: 'meditative',
+      category: 'mood',
+      weight: 2,
+      synonyms: ['philosophical'],
+    });
+    expect(resolved.softExcludeTags).toHaveLength(1);
+    expect(resolved.softExcludeTags![0]!.synonyms).toEqual(['philosophical']);
+    expect(resolved.anyTags!.map((t) => t.tag)).toEqual(['meditative', 'philosophical']);
+    expect(resolved.allTags).toEqual([{ tag: 'meditative', category: 'mood' }]);
+    expect(resolved.excludeTags).toEqual([{ tag: 'meditative', category: 'mood' }]);
+
+    // Unqualified inferred-mood anyTags still scopes pushed synonyms to category='mood',
+    // and caller-supplied synonyms are preserved even when no mood synonyms are in vocab.
+    const inferred = resolveTagFilters(db, {
+      anyTags: [{ tag: 'meditative' }],
+      preferredTags: [{ tag: 'cozy', category: 'mood', synonyms: ['gentle'] }],
+    });
+    expect(inferred.anyTags).toEqual([
+      { tag: 'meditative' },
+      { tag: 'philosophical', category: 'mood' },
+    ]);
+    expect(inferred.preferredTags).toEqual([
+      { tag: 'cozy', category: 'mood', synonyms: ['gentle'] },
+    ]);
+  });
+});
