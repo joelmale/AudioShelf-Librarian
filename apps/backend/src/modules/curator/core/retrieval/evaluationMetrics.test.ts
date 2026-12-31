@@ -504,3 +504,20 @@ describe('evaluateRankingConfigurations', () => {
     ]);
   });
 });
+
+describe('effective standalone hard-filter violation detection', () => {
+  it('accepts self-titled standalones and flags self-titled Book 1s when multiBookSeries is provided', () => {
+    const solo = makeBook({ id: 'solo', title: 'Solaris', series: 'Solaris', seriesSequence: null });
+    const dune1 = makeBook({ id: 'dune-1', title: 'Dune', series: 'Dune', seriesSequence: null });
+    const dune2 = makeBook({ id: 'dune-2', title: 'Dune Messiah', series: 'Dune', seriesSequence: 2 });
+    const tags = new Map<string, BookTag[]>();
+    const multiBookSeries = new Set(['dune']);
+
+    // Even when rankedBooks omits dune-2, explicit multiBookSeries catches dune-1.
+    const standaloneReport = detectHardFilterViolations([solo, dune1], tags, { series: 'standalone' }, multiBookSeries);
+    expect(standaloneReport.violations.map((v) => v.bookId)).toEqual(['dune-1']);
+
+    const inSeriesReport = detectHardFilterViolations([solo, dune1, dune2], tags, { series: 'in-series' }, multiBookSeries);
+    expect(inSeriesReport.violations.map((v) => v.bookId)).toEqual(['solo']);
+  });
+});

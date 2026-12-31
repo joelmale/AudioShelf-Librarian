@@ -14,6 +14,7 @@ import type { CuratorDb } from '../db.js';
 import { hardcoverReceptionPrior } from '../enrichment/providers/hardcover.js';
 import { normalizeForMatching } from '../externalKey.js';
 import { buildTasteProfile, tasteScoreFor } from '../feedback/tasteProfile.js';
+import { buildMultiBookSeriesSet, isEffectivelyStandalone } from '../seriesUtils.js';
 import type { Book, BookTag, ListeningProgress, RecFeedback } from '../types.js';
 import {
   applyHardFilters,
@@ -287,7 +288,8 @@ function checkBookHardFilters(
   book: Book,
   tags: readonly BookTag[],
   filters: HardFilterSpec,
-  rank: number
+  rank: number,
+  multiBookSeries?: ReadonlySet<string>,
 ): HardFilterViolation[] {
   const violations: HardFilterViolation[] = [];
   const trustedOnly = filters.trustedOnly ?? false;
@@ -364,7 +366,7 @@ function checkBookHardFilters(
     });
   }
 
-  if (filters.series === 'standalone' && book.series !== null) {
+  if (filters.series === 'standalone' && !isEffectivelyStandalone(book, multiBookSeries)) {
     violations.push({
       bookId: book.id,
       title: book.title,
@@ -372,7 +374,7 @@ function checkBookHardFilters(
       rule: 'series',
       detail: `expected standalone book, got series "${book.series}"`,
     });
-  } else if (filters.series === 'in-series' && book.series === null) {
+  } else if (filters.series === 'in-series' && isEffectivelyStandalone(book, multiBookSeries)) {
     violations.push({
       bookId: book.id,
       title: book.title,
@@ -405,16 +407,21 @@ function checkBookHardFilters(
   return violations;
 }
 
-/** Independently verify every ranked book against all declared hard constraints. */
+/**
+ * Independently verify every ranked book against all declared hard constraints.
+ * Callers evaluating a subset of a library should pass `multiBookSeries` built
+ * from the full library via `buildMultiBookSeriesSet(allBooks)`.
+ */
 export function detectHardFilterViolations(
   rankedBooks: readonly Book[],
   tagsByBook: ReadonlyMap<string, readonly BookTag[]>,
-  hardFilters: HardFilterSpec | undefined
+  hardFilters: HardFilterSpec | undefined,
+  multiBookSeries?: ReadonlySet<string>,
 ): HardFilterViolationReport {
   if (!hardFilters) return { violationCount: 0, violations: [] };
   const violations: HardFilterViolation[] = [];
   rankedBooks.forEach((book, index) => {
-    violations.push(...checkBookHardFilters(book, tagsByBook.get(book.id) ?? [], hardFilters, index + 1));
+    violations.push(...checkBookHardFilters(book, tagsByBook.get(book.id) ?? [], hardFilters, index + 1, multiBookSeries));
   });
   return { violationCount: violations.length, violations };
 }
@@ -797,11 +804,12 @@ export function evaluateRankingConfigurations(
     ? (input.judgmentSource ?? 'human-reviewed')
     : 'pending-human-judgment';
 
+  const multiBookSeries = buildMultiBookSeriesSet(snapshot.books);
   const preparedQueries = queryFile.queries.map((query) => {
     if (query.queryVector.length !== dimension) {
       throw new Error(`wrong query vector dimension for ${query.id}: expected ${dimension}, got ${query.queryVector.length}`);
     }
-    const candidates = applyHardFilters(snapshot.books, tagsByBook, query.hardFilters);
+    const candidates = applyHardFilters(snapshot.books, tagsByBook, query.hardFilters, multiBookSeries);
     return {
       query,
       queryVector: Float32Array.from(query.queryVector),
@@ -868,7 +876,7 @@ export function evaluateRankingConfigurations(
         else expectationsFailed += 1;
       }
 
-      const hardFilterViolations = detectHardFilterViolations(rankedBooks, tagsByBook, query.hardFilters);
+      const hardFilterViolations = detectHardFilterViolations(rankedBooks, tagsByBook, query.hardFilters, multiBookSeries);
       const duplicateEditions = detectDuplicateEditions(rankedBooks, topN);
       const seriesOrderMistakes = detectSeriesOrderMistakes(rankedBooks, { topN, completedBooks });
       const authorDiversity = measureAuthorDiversity(rankedBooks, topN);

@@ -13,6 +13,7 @@ import Database from 'better-sqlite3';
 import { ListenerStore, listenerSchema } from './feedback/listenerStore.js';
 
 import { DBError, RevisionConflictError } from './errors.js';
+import { buildMultiBookSeriesSet, isEffectivelyStandalone } from './seriesUtils.js';
 import type {
   EncodeQueueItem,
   EncodeHistoryItem,
@@ -2184,9 +2185,11 @@ export class CuratorDb {
 
   getStandalones(): Book[] {
     const rows = this.db
-      .prepare('SELECT * FROM books WHERE series IS NULL ORDER BY title')
+      .prepare(`SELECT * FROM books WHERE sync_status = 'active' ORDER BY title`)
       .all() as BookRow[];
-    return rows.map(mapBook);
+    const books = rows.map(mapBook);
+    const multiBookSeries = buildMultiBookSeriesSet(books);
+    return books.filter((book) => isEffectivelyStandalone(book, multiBookSeries));
   }
 
   getBooksByIds(bookIds: string[]): Book[] {
