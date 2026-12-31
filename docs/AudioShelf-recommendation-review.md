@@ -2,7 +2,7 @@
 
 ## Progress and handoff — 2026-12-31
 
-**The listener portal, personal library picks and Scout are live on Dockhand.** The first milestone still needs a test with two real Audiobookshelf (ABS) accounts. We have verified the deployment and tested account isolation with simulated users. We still need human judgments to decide whether personalization improves the results.
+**The listener portal, personal library picks and Scout are live on Dockhand.** Two real Audiobookshelf (ABS) accounts passed the local import preview and progress checks. The [release checklist](#first-release-test) records what still needs verification on the deployed portal. We still need human judgments to decide whether personalization improves the results.
 
 | Roadmap item | Status | Evidence or remaining work |
 | --- | --- | --- |
@@ -14,7 +14,7 @@
 | 3. Natural-language requests and audiobook ranking | Describe, narrator preferences, series picks and edition filters on main | Local English interpretation supports mood and topic preferences, genre hints from references, required authors, runtime, listed-genre exclusions and three refinements. [Narrators and series](abs-listener-profiles.md#narrators-and-series) use the visible library. [Language and abridgement filters](abs-listener-profiles.md#language-and-abridgement) use ABS metadata and explicit edition labels. Scout still needs external narrator and series evidence. |
 | Private Desk conversations and scheduled sync | Planned | Keep scheduled imports opt-in. Validate account isolation before enabling background sync or tuning ranking weights. |
 
-**Next priority** — Run the [two-account checks](#first-release-test) and record pass or fail for each. The offline evaluation framework is ready. [The query template](../scripts/fixtures/retrieval-acceptance-queries.v1.json) now maps all ten Phase 4 cases, `npm run eval:ranking:synthetic` reproduces a deterministic offline 7-config comparison, and [the human worksheet](ranking-human-evaluation-worksheet.md) awaits real-library judgments. Keep private data out of Git.
+**Next priority** — Complete the remaining [two-account checks](#first-release-test) after rollout. The offline evaluation framework is ready. [The query template](../scripts/fixtures/retrieval-acceptance-queries.v1.json) now maps all ten Phase 4 cases, `npm run eval:ranking:synthetic` reproduces a deterministic offline 7-config comparison, and [the human worksheet](ranking-human-evaluation-worksheet.md) awaits real-library judgments. Keep private data out of Git.
 
 ### Second agent task — offline ranking evaluation (offline deliverables complete)
 
@@ -60,10 +60,12 @@ Use the listener's authenticated ABS client for [current-user progress and sessi
 
 ### First release test
 
-The [listener API tests](../apps/backend/src/modules/curator/api/listener.test.ts) cover simulated accounts. The following checks require real accounts and remain open.
+The [listener API tests](../apps/backend/src/modules/curator/api/listener.test.ts) cover simulated accounts. On 2026-12-31 the local listener API at `233186d` was also checked against two real ABS test accounts with different library access. The test used an in-memory AudioShelf database with three representative book IDs and placeholder metadata. Temporary ABS playback records were removed and verified absent on both accounts. The production portal and its database were unchanged.
 
-- [ ] **Import review** — Open a new shelf and cancel the preview. Confirm no history is saved. Change playback during a new review and check that confirmation asks again. Confirm the revised import and check for duplicate sessions on a repeat sync.
-- [ ] **Progress** — Finish one shared book on account A and pause at 20% on B. Sync twice on each. Confirm the two snapshots remain separate and the positive count stays stable.
+The local check also verified opposite votes and a one-account bookmark after re-login. The restricted book stayed out of the other listener's shelf and preview. A save on that book, a foreign list ID and a mismatched session binding were rejected. The remaining checks below include displayed explanations, permission changes and deployed behavior.
+
+- [x] **Import review (local API)** — Open a new shelf and cancel the preview. Confirm no history is saved. Change playback during a new review and check that confirmation asks again. Confirm the revised import and check that the repeat preview adds no duplicate progress or sessions. The live check used progress updates. Automated tests cover nonempty session imports.
+- [x] **Progress (local API)** — Finish one shared book on account A and pause at 20% on B. Sync twice on each. Confirm the two snapshots remain separate and the positive count stays stable.
 - [ ] **Library feedback** — Vote in opposite directions on the same book and bookmark it on A only. Confirm each account retains its own choices after signing out and back in. Check the displayed reasons and profile counts.
 - [ ] **Scout feedback** — Search the same keywords on both accounts. Hide a shared result on A and repeat the search. Check B can still see it. Restore it on A through My Scout votes. Use a fixed candidate pool for exact rank comparisons.
 - [ ] **Imported votes** — Like a Scout result on A and hide it on B. Once it appears in both libraries, sync twice and check that A gets one like and B gets no pick. Clear A’s vote in Library, then remove B’s vote from Scout. Confirm each change affects only its owner.

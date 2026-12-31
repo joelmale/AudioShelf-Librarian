@@ -3,8 +3,8 @@
 ## Listener recommendations — 2026-12-31
 
 Dockhand was healthy at `c62d599` with private listener shelves, Scout vote
-carryover and genre normalization. The [two-account checks](AudioShelf-recommendation-review.md#first-release-test)
-still need real accounts. The [offline evaluation](offline-ranking-evaluation.md)
+carryover and genre normalization. The [two-account checklist](AudioShelf-recommendation-review.md#first-release-test)
+records partial validation with real ABS accounts. The [offline evaluation](offline-ranking-evaluation.md)
 passed all ten synthetic cases across seven configurations with no hard-filter
 violations. A private snapshot, matching vectors and human judgments remain
 pending. Shared retrieval weights are unchanged.
@@ -17,8 +17,9 @@ filters](abs-listener-profiles.md#language-and-abridgement) joined main at
 coverage after the next ABS catalog sync and check two real listeners after rollout.
 
 The local `codex/listener-history-preview` branch adds [review before import](abs-listener-profiles.md#listening-history-preview).
-Opening the shelf reads the last confirmed snapshot. Check first import, cancellation
-and repeat sync with separate listener accounts before rollout.
+At `233186d`, two real ABS accounts passed local API checks for cancellation, stale
+confirmation, repeat imports, library visibility and isolated choices after re-login.
+Temporary progress was cleared. Verify the portal after rollout.
 
 ## Narrated collection intake — 2026-12-14
 
