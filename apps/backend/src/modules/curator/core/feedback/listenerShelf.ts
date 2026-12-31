@@ -1,3 +1,4 @@
+import { editionEvidence, matchesEdition, scoutLanguages } from '../edition.js';
 import type { CuratorDb } from '../db.js';
 import type { Book, BookTag } from '../types.js';
 import type { resolveScoutVotes } from './listenerScout.js';
@@ -50,11 +51,13 @@ export function listenerShelf(db: CuratorDb, state: ReturnType<typeof resolveSco
   const favorites = new Set(preferences.narrators?.map(normalizedCredit));
   const excluded = new Set(preferences.avoidNarrators?.map(normalizedCredit));
   const credits = new Map(books.map(b => [b.id, (b.narrator ?? []).map(name => name.trim()).filter(Boolean)]));
+  const editions = new Map(books.map(book => [book.id, editionEvidence(book.title, book)]));
   const series = listenerSeries(books,
     new Set(progress.filter(p => p.isFinished).map(p => p.bookId)),
     new Set(books.filter(b => verdicts.get(b.id) === 'rejected').map(b => b.id)), preferences.hideFinished);
   const candidates = books.filter(b =>
     verdicts.get(b.id) !== 'rejected' && !(preferences.hideFinished && playback.get(b.id)?.isFinished)
+    && matchesEdition(editions.get(b.id)!, preferences)
     && !series.withheld.has(b.id)
     && !credits.get(b.id)?.some(name => excluded.has(normalizedCredit(name)))
     && !matchesAnyGenre(b.genres, bookTagsByBookId.get(b.id), avoid, aliasLookup));
@@ -87,12 +90,13 @@ export function listenerShelf(db: CuratorDb, state: ReturnType<typeof resolveSco
     return true;
   });
   return {
-    preferences, syncedAt,
+    preferences, syncedAt, scoutLanguages,
     nextInSeries: unique.filter(pick => series.next.has(pick.id)).map(pick => pick.id),
     taste: { ...profile.summary, finished: progress.filter(p => p.isFinished).length },
     recommendations: unique.slice(0, 12).map(({ id, reason, score }) => ({ id, reason, score })),
     books: books.map(b => ({
       id: b.id, title: b.title, author: b.author, genres: b.genres,
+      ...editions.get(b.id),
       narrators: credits.get(b.id) ?? [], series: b.series, seriesSequence: b.seriesSequence,
       verdict: verdicts.get(b.id) ?? null, fromScout: state.fromScout.has(b.id), saved: saved.has(b.id),
       finished: playback.get(b.id)?.isFinished ?? false, progress: playback.get(b.id)?.progress ?? 0,

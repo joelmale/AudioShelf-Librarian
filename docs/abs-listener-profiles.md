@@ -33,6 +33,16 @@ The listener database stores both lists in `listener_narrator_preferences` so ol
 **For you** also boosts those continuations. New series start at book one and later numbered volumes stay out of picks until the listener advances. Both views choose one eligible edition per matching title, author, series and position after applying exclusions. Rejecting one edition leaves other editions eligible. Library still shows all accessible editions. The Apple Books results in Scout lack verified narrator credits and series numbers, so these rules apply to library recommendations.
 
 
+## Language and abridgement
+
+Use **Preferences** to choose a language and **Abridged** or **Unabridged** for For you and Next in series. Choose **Any language** or **Any edition** to clear a requirement. Library and Saved have independent, temporary filters that reset when switching tabs. The lists of library languages come from visible books and the current preference.
+
+The next catalog sync populates [Audiobookshelf recording metadata](https://github.com/advplyr/audiobookshelf/blob/e37e387a6aba2bc96f48d9e4f3fe73e2ea45bdb4/server/models/Book.js#L358-L362). The mirror stores the reported language and abridgement flag, including an explicit false. A missing flag stays unknown. These labels describe the catalog record and can be wrong. Existing rows start with empty fields until sync. Explicit terminal title labels such as “(Spanish Edition) (Unabridged)” also supply evidence. Conflicting labels stay unknown.
+
+Filters require known matches before ranking and choosing an edition. They never advance past a missing volume. Common names and language codes are grouped by language, so en-US and en-GB both match English. Unsupported languages stay unknown.
+
+Scout has its own per-search controls. Try “An unabridged mystery in Spanish” in Describe. Refinements keep previous requirements. Start a new search to change them. Scout only checks explicit catalog title labels and never infers the recording language from a storefront, description or search words. Few results may qualify. Language edition labels remain part of Scout’s title identity for compatibility with earlier votes, so a labeled translation and an unlabeled copy can appear separately.
+
 ## How listener feedback affects picks
 
 Open **How your picks are built** to see the number of eligible titles from explicit likes and from listening. The five-title minimum is shared across both sources. Each book counts once. A vote takes precedence over the progress snapshot, and clearing it lets progress count again. The sync counts refer to distinct currently visible ABS books in the last successful snapshot. For books that were missing from the catalog, the sidecar keeps only their IDs to filter those counts when permissions change.

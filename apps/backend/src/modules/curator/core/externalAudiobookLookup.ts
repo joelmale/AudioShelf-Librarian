@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { editionEvidence, type Edition } from './edition.js';
 
 export interface ExternalAudiobookCandidate {
   title: string;
@@ -108,7 +109,7 @@ const scoutItem = z.object({
   collectionExplicitness: z.enum(['notExplicit', 'cleaned']),
 });
 
-export interface ScoutBook {
+export interface ScoutBook extends Edition {
   providerId: number;
   title: string;
   author: string;
@@ -133,6 +134,7 @@ export async function searchScoutCatalog(query: string, request: typeof fetch): 
     const item = result.data;
     const title = cleanEditionMarker(item.collectionName);
     if (title) books.push({
+      ...editionEvidence(item.collectionName),
       title, providerId: item.collectionId, author: item.artistName,
       genre: item.primaryGenreName ?? null,
       durationSeconds: item.trackTimeMillis ? item.trackTimeMillis / 1000 : null,

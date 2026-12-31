@@ -1,6 +1,7 @@
 import type { GenreAliasLookup } from '@audioshelf/shared';
 import { z } from 'zod';
 import { externalBookKey, normalizeForMatching } from '../externalKey.js';
+import { languageFilter, matchesEdition, type Edition } from '../edition.js';
 import type { ScoutBook } from '../externalAudiobookLookup.js';
 import type { Book } from '../types.js';
 import {
@@ -15,6 +16,7 @@ import type { ScoutVote } from './scoutStore.js';
 
 const turn = z.object({
   query: z.string().trim().min(1).max(160),
+  language: languageFilter.optional(), abridged: z.boolean().optional(),
   maxHours: z.number().positive().max(100).optional(),
 }).strict();
 
@@ -79,8 +81,9 @@ export function resolveScoutVotes(books: ReadonlyArray<Pick<Book, 'id' | 'title'
 // Use only visible library metadata and this listener's current choices.
 // External titles have no library vectors. Match known attributes directly.
 export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType<typeof resolveScoutVotes>,
-  maxHours: number | undefined, now: number, aliasLookup?: GenreAliasLookup,
+  filters: Edition & { maxHours?: number }, now: number, aliasLookup?: GenreAliasLookup,
   intent?: ScoutIntent & { referenceGenre?: string }): ScoutPick[] {
+  const { maxHours } = filters;
   const { preferences, progress, owned, scout: votes } = state;
   const authors = new Set(preferences.authors.map(term));
   const genres = compileGenrePreferences(preferences.genres, aliasLookup);
@@ -124,6 +127,7 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
     const work = workKey(title, author);
     if (!work || owned.has(work) || unknownAuthors.has(normalizeForMatching(title))) continue;
     if (seen.has(providerId) || works.has(work)) continue;
+    if (!matchesEdition(book, filters)) continue;
     if (intent && !fitsScoutIntent(book, intent)) continue;
     if (maxHours !== undefined && (durationSeconds === null || durationSeconds > maxHours * 3600)) continue;
     if (avoid.size && (!genre || matchesAnyGenre([genre], undefined, avoid, aliasLookup))) continue;

@@ -73,7 +73,9 @@ describe('listener Scout descriptions', () => {
   it.each(['under ten hours', 'a mystery over 12 hours', 'a mystery under zero hours',
     'a mystery under 10 hours and under 9 hours', 'a romance without violence',
     'a book narrated by Jane', 'something new in a series I like', 'no horror',
-    'a novel by Alice or Bob', 'something unabridged', 'a book in Spanish'])(
+    'a novel by Alice or Bob', 'something unabridged', 'a book in Spanish',
+    'mystery in English or German', 'mystery anything but abridged', 'a mystery not in Spanish',
+    'mystery unabridged and abridged'])(
     'clarifies unsupported or incomplete requirements in %s', query => {
       expect(interpretScout([{ query }])).toHaveProperty('clarification');
     });

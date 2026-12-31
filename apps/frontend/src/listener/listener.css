@@ -10,7 +10,7 @@
 .ls-app h2 { font: 600 21px/1.2 Georgia,serif; margin: 8px 0 0; }
 .ls-app p { line-height: 1.5; margin: 6px 0; }
 .ls-app small { color: #49646a; font-size: 13px; }
-.ls-app button, .ls-app input:not([type=checkbox]) {
+.ls-app button, .ls-app input:not([type=checkbox]), .ls-app select {
   font: inherit; min-height: 42px; padding: 10px 14px; border: 1px solid #bdcfca;
   background: #fff; color: #164341; border-radius: 12px; box-sizing: border-box;
 }
@@ -20,6 +20,10 @@
 .ls-app button[aria-pressed=true], .ls-app .ls-primary { background: #135c56; color: white; border-color: #135c56; }
 .ls-app button:disabled { opacity: .65; cursor: progress; }
 .ls-app input:not([type=checkbox]) { display: block; width: 100%; margin-top: 8px; }
+.ls-app select { display: block; width: 100%; margin-top: 8px; }
+.ls-edition-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr)); gap: 10px; }
+.ls-edition-fields label { min-width: 0; }
+.ls-library-filters { display: grid; gap: 10px; }
 .ls-app nav { margin-bottom: 18px; gap: 6px; }
 @media (max-width: 540px) {
   .ls-app nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }

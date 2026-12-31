@@ -92,6 +92,7 @@ interface BookRow {
   abs_updated_at: number | null; last_seen_sync_id: string | null; sync_status: string; deleted_at: number | null;
   normalized_title: string | null; title_parse: string | null; title_meta_source: string | null;
   description_enriched: string | null; description_source: string | null; narrator: string | null;
+  language: string | null; abridged: number | null;
 }
 
 /** Raw `encode_candidates` row, mapped to EncodeCandidate on read. */
@@ -523,6 +524,8 @@ function mapBook(row: BookRow): Book {
       ? (row.description_source as DescriptionSource)
       : null,
     narrator,
+    language: row.language ?? null,
+    abridged: row.abridged === 1 ? true : row.abridged === 0 ? false : null,
   };
 }
 
@@ -1464,6 +1467,8 @@ function bookContentEqual(existing: BookRow, next: Book): boolean {
     existing.description === next.description &&
     existing.cover_path === next.coverPath &&
     existing.abs_added_at === next.absAddedAt &&
+    existing.language === (next.language ?? null) &&
+    existing.abridged === (next.abridged == null ? null : Number(next.abridged)) &&
     existing.narrator === (incomingNarrator ?? existing.narrator)
   );
 }
@@ -1702,7 +1707,8 @@ export class CuratorDb {
       // R2 (description backfill): harvested text + its provider, written only
       // by the cache-only backfill pass — `books.description` stays the ABS
       // mirror untouched. R3 (narrator): JSON-encoded list, mirroring `genres`.
-      ['description_enriched','TEXT'], ['description_source','TEXT'], ['narrator','TEXT']
+      ['description_enriched','TEXT'], ['description_source','TEXT'], ['narrator','TEXT'],
+      ['language','TEXT'], ['abridged','INTEGER']
     ];
     const migrate = this.db.transaction(() => {
       for (const [name, sql] of additions) if (!columns.has(name)) this.db.exec(`ALTER TABLE books ADD COLUMN ${name} ${sql}`);
@@ -1948,7 +1954,8 @@ export class CuratorDb {
       // not '[]', so "no narrator known" round-trips back to `null` (see
       // mapBook) rather than an empty array.
       const narratorJson = book.narrator && book.narrator.length > 0 ? JSON.stringify(book.narrator) : null;
-      const params = { ...book, genres: genresJson, narrator: narratorJson, libraryId: book.libraryId ?? null,
+      const params = { ...book, language: book.language ?? null,
+        abridged: book.abridged == null ? null : Number(book.abridged), genres: genresJson, narrator: narratorJson, libraryId: book.libraryId ?? null,
         itemPath: book.itemPath ?? null, asin: book.asin ?? null, isbn: book.isbn ?? null,
         absUpdatedAt: book.absUpdatedAt ?? null, lastSeenSyncId: book.lastSeenSyncId ?? null };
 
@@ -1959,11 +1966,11 @@ export class CuratorDb {
                (id, title, author, series, series_sequence, duration_seconds,
                 published_year, genres, description, cover_path, abs_added_at, last_synced_at,
                 library_id, item_path, asin, isbn, abs_updated_at, last_seen_sync_id, sync_status, deleted_at,
-                narrator)
+                narrator, language, abridged)
              VALUES (@id, @title, @author, @series, @seriesSequence, @durationSeconds,
                 @publishedYear, @genres, @description, @coverPath, @absAddedAt, @lastSyncedAt,
                 @libraryId, @itemPath, @asin, @isbn, @absUpdatedAt, @lastSeenSyncId, 'active', NULL,
-                @narrator)`
+                @narrator, @language, @abridged)`
           )
           .run(params);
         return 'added';
@@ -1995,7 +2002,7 @@ export class CuratorDb {
              last_synced_at=@lastSyncedAt, library_id=@libraryId, item_path=@itemPath,
              asin=@asin, isbn=@isbn, abs_updated_at=@absUpdatedAt,
              last_seen_sync_id=@lastSeenSyncId, sync_status='active', deleted_at=NULL,
-             narrator=COALESCE(@narrator, narrator)
+             narrator=COALESCE(@narrator, narrator), language=@language, abridged=@abridged
            WHERE id=@id`
         )
         .run(params);

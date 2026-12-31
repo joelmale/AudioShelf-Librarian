@@ -1,9 +1,10 @@
 import { canonicalGenreLabel, canonicalizeGenreTerm } from '@audioshelf/shared';
+import { languageName, scoutLanguages, type Edition } from '../edition.js';
 import type { ScoutBook } from '../externalAudiobookLookup.js';
 
-export interface ScoutTurn { query: string; maxHours?: number }
+export interface ScoutTurn extends Edition { query: string; maxHours?: number }
 
-export interface ScoutIntent {
+export interface ScoutIntent extends Edition {
   topic: string;
   author?: string;
   reference?: string;
@@ -23,6 +24,16 @@ const duration = /\b(under|less than|shorter than|at most|up to|no more than|wit
 const timeHelp = 'Please use a single upper limit such as “under ten hours” or “at most 8 hours”.';
 const genreHelp = 'Which genre should I leave out? Try “no horror” or “no romance or thrillers”.';
 
+const languageNames = scoutLanguages.join('|');
+const spokenLanguage = new RegExp(
+  '\\b(?:(?:only )?in (' + languageNames + ')|(' + languageNames + ')[ -](?:language|edition))\\b', 'gi');
+const unclearEdition = new RegExp(
+  '\\b(?:no|not|without|avoid|except|exclude|neither|nor|or) ' +
+  '(?:an? )?(?:in )?(?:(?:un)?abridged|' + languageNames + ')\\b', 'i');
+const multipleLanguages = new RegExp('\\bin (?:' + languageNames + ') (?:and|or) (?:' + languageNames + ')\\b', 'i');
+const formatPhrase = /\b(?:only )?(unabridged|abridged)(?: edition)?(?: only)?\b/gi;
+const editionHelp = 'Choose one language and one edition type. Start a new search to change a previous requirement.';
+
 function limit(plan: ScoutIntent, hours: number, strict: boolean) {
   if (plan.maxHours === undefined || hours < plan.maxHours || (hours === plan.maxHours && strict)) {
     plan.maxHours = hours;
@@ -39,9 +50,29 @@ export function interpretScout(turns: readonly ScoutTurn[]): ScoutIntent | Clari
     text = text.replace(/^i(?:'d|’d| would) like\s+/i, '')
       .replace(/\b(?:by|near|at) the (?:sea|beach|coast)\b/gi, 'coastal')
       .replace(/\b(?:written by|authored by)\b/gi, 'by');
-    if (/\b(?:narrat\w*|read by|unabridged|abridged|standalone|series|volume|language|only in|in (?:english|french|spanish|german|italian))\b/i.test(text)) {
-      return { clarification: 'I can check author, listed genre and runtime. Try a topic without a narrator, edition, language or series requirement.' };
+    if (/\b(?:narrat\w*|read by|standalone|series|volume)\b/i.test(text)) {
+      return { clarification: 'For narrators or series order, try Library or Next in series.' };
     }
+    text = text.replace(/\b(?:i )?(?:(?:do not|don['’]t) (?:want|include|give me)|excluding|anything but|other than|apart from|but not|nothing|skip|except for|free of|leave out|steer clear of)\s+/gi, 'no ');
+    const languages = new Set([plan.language, turn.language].filter(Boolean));
+    const formats = new Set([plan.abridged, turn.abridged].filter(value => value != null));
+    // A negative or disjunctive request cannot safely be treated as a
+    // positive edition requirement. Ask before any catalog lookup.
+    if (unclearEdition.test(text) || multipleLanguages.test(text)) {
+      return { clarification: editionHelp };
+    }
+    text = text.replace(spokenLanguage, (_, spoken: string, edition: string) => {
+      languages.add(languageName(spoken ?? edition));
+      return ',';
+    }).replace(formatPhrase, (_, phrase: string) => {
+      formats.add(phrase.toLowerCase() === 'abridged');
+      return ',';
+    });
+    if (languages.size > 1 || formats.size > 1 || /\b(?:language|abridg\w*|unabridg\w*)\b/i.test(text)) {
+      return { clarification: editionHelp };
+    }
+    if (languages.size) plan.language = [...languages][0];
+    if (formats.size) plan.abridged = [...formats][0];
     if (turn.maxHours !== undefined) limit(plan, turn.maxHours, false);
     const times = [...text.matchAll(duration)];
     if (times.length > 1) return { clarification: timeHelp };
@@ -59,8 +90,7 @@ export function interpretScout(turns: readonly ScoutTurn[]): ScoutIntent | Clari
 
     // Split clauses before extracting a name so a later exclusion cannot
     // accidentally become part of the required author or public lookup.
-    text = text.replace(/\b(?:i )?(?:(?:do not|don['’]t) (?:want|include|give me)|excluding|anything but|other than|apart from|but not|nothing|skip|except for|free of|leave out|steer clear of)\s+/gi, 'no ')
-      .replace(/\b(?:and |but )?(?:still )?(no|without|avoid|exclude|not|except|by|like|similar to|in the style of)\s+/gi,
+    text = text.replace(/\b(?:and |but )?(?:still )?(no|without|avoid|exclude|not|except|by|like|similar to|in the style of)\s+/gi,
         (_, op: string) => ',' + op.toLowerCase() + ' ');
     const terms: string[] = [];
     let exclusionList = false;
@@ -157,6 +187,8 @@ export async function discoverScout(plan: ScoutIntent, search: (terms: string) =
       catalog.push(book);
     }
   }
+  if (plan.language) interpretation.push('Language · ' + plan.language);
+  if (plan.abridged != null) interpretation.push(plan.abridged ? 'Abridged' : 'Unabridged');
   if (topic) interpretation.push('Topic · ' + topic);
   if (hints) interpretation.push('Prefer ' + hints);
   if (plan.author) interpretation.push('By ' + plan.author);

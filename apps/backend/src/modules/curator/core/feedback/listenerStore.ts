@@ -1,4 +1,5 @@
 import { ScoutStore, scoutSchema } from './scoutStore.js';
+import { languageFilter } from '../edition.js';
 import { randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
 import { z } from 'zod';
@@ -17,6 +18,10 @@ CREATE TABLE IF NOT EXISTS listener_profiles (
 CREATE TABLE IF NOT EXISTS listener_narrator_preferences (
   listener INTEGER PRIMARY KEY REFERENCES listener_profiles(id) ON DELETE CASCADE,
   favorites TEXT NOT NULL DEFAULT '[]', exclusions TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS listener_edition_preferences (
+  listener INTEGER PRIMARY KEY REFERENCES listener_profiles(id) ON DELETE CASCADE,
+  language TEXT, abridged INTEGER CHECK(abridged IN (0,1))
 );
 CREATE TABLE IF NOT EXISTS listener_progress (
   listener INTEGER NOT NULL REFERENCES listener_profiles(id) ON DELETE CASCADE,
@@ -57,6 +62,7 @@ const terms = z.array(z.string().trim().min(1).max(100)).max(30);
 export const preferencesSchema = z.object({
   genres: terms, authors: terms, avoid: terms, hideFinished: z.boolean(),
   narrators: terms.optional(), avoidNarrators: terms.optional(),
+  language: languageFilter.nullish(), abridged: z.boolean().nullish(),
 }).strict();
 export type Preferences = z.infer<typeof preferencesSchema>;
 export const changeSchema = z.discriminatedUnion('type', [
@@ -119,10 +125,20 @@ export class ListenerStore {
 
   change(change: Change, now: number): boolean {
     if (change.type === 'preferences') {
-      const { narrators, avoidNarrators, ...base } = change.preferences;
+      const { narrators, avoidNarrators, language, abridged, ...base } = change.preferences;
       this.db.transaction(() => {
         this.db.prepare('UPDATE listener_profiles SET preferences=? WHERE id=?')
           .run(JSON.stringify(base), this.id);
+        if (language !== undefined || abridged !== undefined) {
+          this.db.prepare(`INSERT INTO listener_edition_preferences(listener,language,abridged)
+            VALUES(@listener,@language,@abridged)
+            ON CONFLICT(listener) DO UPDATE SET
+              language=CASE WHEN @setLanguage THEN excluded.language ELSE language END,
+              abridged=CASE WHEN @setFormat THEN excluded.abridged ELSE abridged END`).run({
+            listener: this.id, language: language ?? null, abridged: abridged == null ? null : Number(abridged),
+            setLanguage: Number(language !== undefined), setFormat: Number(abridged !== undefined),
+          });
+        }
         // Old clients omit these fields. Only an explicit empty array clears a list.
         if (narrators !== undefined || avoidNarrators !== undefined) {
           this.db.prepare(`INSERT INTO listener_narrator_preferences(listener,favorites,exclusions)
@@ -165,7 +181,10 @@ export class ListenerStore {
       .get(this.id) as { preferences: string; synced_at: number | null };
     const names = this.db.prepare('SELECT favorites,exclusions FROM listener_narrator_preferences WHERE listener=?')
       .get(this.id) as { favorites: string; exclusions: string } | undefined;
+    const edition = this.db.prepare('SELECT language,abridged FROM listener_edition_preferences WHERE listener=?')
+      .get(this.id) as { language: string | null; abridged: number | null } | undefined;
     const preferences = preferencesSchema.parse({
+      language: edition?.language ?? null, abridged: edition?.abridged == null ? null : edition.abridged === 1,
       genres: [], authors: [], avoid: [], hideFinished: true, ...JSON.parse(row.preferences),
       narrators: names ? JSON.parse(names.favorites) : [],
       avoidNarrators: names ? JSON.parse(names.exclusions) : [],

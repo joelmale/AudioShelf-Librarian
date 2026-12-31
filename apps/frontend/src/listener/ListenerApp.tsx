@@ -3,11 +3,12 @@ import { Bookmark, Headphones, RefreshCw, SlidersHorizontal, ThumbsDown, ThumbsU
 import { ChipInput, appendChipTerm, appendChipTerms } from './ChipInput.js';
 import './listener.css';
 
-type Preferences = {
+type Edition = { language?: string | null; abridged?: boolean | null };
+type Preferences = Edition & {
   genres: string[]; authors: string[]; avoid: string[]; hideFinished: boolean;
   narrators?: string[]; avoidNarrators?: string[];
 };
-type Book = {
+type Book = Edition & {
   id: string; title: string; author: string | null; genres: string[];
   narrators?: string[]; series?: string | null; seriesSequence?: number | null;
   saved: boolean; fromScout: boolean; verdict: 'accepted' | 'rejected' | null; finished: boolean; progress: number;
@@ -22,7 +23,44 @@ type Shelf = {
   slateId: string;
   books: Book[]; recommendations: { id: string; reason: string }[];
   nextInSeries?: string[];
+  scoutLanguages?: string[];
 };
+
+function readEdition(data: FormData) {
+  const language = String(data.get('language') ?? '') || null;
+  const abridged = data.get('abridged');
+  return { language, abridged: abridged === 'true' ? true : abridged === 'false' ? false : null };
+}
+
+function EditionFields({ languages, initial, onChange }: {
+  languages: readonly string[]; initial?: Edition; onChange?: (edition: Edition) => void;
+}) {
+  const options = [...new Set(initial?.language ? [...languages, initial.language] : languages)]
+    .sort((a, b) => a.localeCompare(b));
+  return <div className="ls-edition-fields">
+    <label>Language
+      <select name="language" defaultValue={initial?.language ?? ''}
+        onChange={event => onChange?.({ language: event.target.value || null })}>
+        <option value="">Any language</option>
+        {options.map(language => <option key={language}>{language}</option>)}
+      </select>
+    </label>
+    <label>Edition
+      <select name="abridged" defaultValue={initial?.abridged == null ? '' : String(initial.abridged)}
+        onChange={event => onChange?.({
+          abridged: event.target.value === 'true' ? true : event.target.value === 'false' ? false : null,
+        })}>
+        <option value="">Any edition</option>
+        <option value="false">Unabridged</option>
+        <option value="true">Abridged</option>
+      </select>
+    </label>
+  </div>;
+}
+
+function editionDescription({ language, abridged }: Edition) {
+  return [language, abridged == null ? null : abridged ? 'Abridged' : 'Unabridged'].filter(Boolean).join(' · ');
+}
 
 function post(path: string, body: object, binding?: string) {
   return fetch('/api/listener/' + path, {
@@ -38,12 +76,14 @@ function PreferencesForm({
   libraryGenres,
   libraryAuthors,
   libraryNarrators,
+  libraryLanguages,
   save,
 }: {
   initial: Preferences;
   libraryGenres: readonly string[];
   libraryAuthors: readonly string[];
   libraryNarrators: readonly string[];
+  libraryLanguages: readonly string[];
   save: (p: Preferences) => void;
 }) {
   const [genres, setGenres] = useState<string[]>(initial.genres);
@@ -58,6 +98,7 @@ function PreferencesForm({
     const merge = (current: string[], name: string) =>
       appendChipTerms(current, String(data.get(name) ?? '')).values;
     save({
+      ...readEdition(data),
       genres: merge(genres, 'genres'),
       authors: merge(authors, 'authors'),
       avoid: merge(avoid, 'avoid'),
@@ -114,6 +155,8 @@ function PreferencesForm({
       splitOnComma={false}
     />
     <label><input type="checkbox" name="hide" defaultChecked={initial.hideFinished} /> Hide finished books from picks</label>
+    <EditionFields languages={libraryLanguages} initial={initial} />
+    <small>Language and edition preferences apply to For you and Next in series. A filter requires a known match.</small>
     <button className="ls-primary">Save preferences</button>
   </form>;
 }
@@ -132,20 +175,20 @@ function ProfileDetails({ shelf }: { shelf: Shelf }) {
   </details>;
 }
 
-type ScoutBook = {
+type ScoutBook = Edition & {
   providerId: number; title: string; author: string; genre: string | null;
   durationSeconds: number | null; reason: string; verdict: Book['verdict'];
 };
 type ScoutList = { slateId: string; results: ScoutBook[]; missingRuntimes: boolean; interpretation?: string[] };
 type ScoutChoice = Pick<ScoutBook, 'title' | 'author' | 'providerId' | 'verdict'> & { slateId: string };
-type ScoutSearchTurn = { query: string; maxHours?: number };
+type ScoutSearchTurn = { query: string; maxHours?: number; language?: string; abridged?: boolean };
 
 const MAX_SCOUT_REFINEMENTS = 3;
 
 type ForgetVote = (body: object) => Promise<Response>;
 
-function Scout({ binding, denied, forget }: {
-  binding: string; denied: (status: number) => void; forget: ForgetVote;
+function Scout({ binding, denied, forget, languages }: {
+  binding: string; denied: (status: number) => void; forget: ForgetVote; languages: readonly string[];
 }) {
   const [history, setHistory] = useState<ScoutChoice[] | null>(null);
   const [list, setList] = useState<ScoutList | null>(null);
@@ -229,7 +272,10 @@ function Scout({ binding, denied, forget }: {
           ? 'Describe the audiobook you want.' : 'Enter a title, author or keyword.');
         return;
       }
-      const turn = { query, maxHours };
+      const { language, abridged } = readEdition(data);
+      const turn: ScoutSearchTurn = {
+        query, maxHours, ...(language ? { language } : {}), ...(abridged == null ? {} : { abridged }),
+      };
       if (mode === 'keyword') {
         void submit('scout', turn);
         return;
@@ -255,6 +301,11 @@ function Scout({ binding, denied, forget }: {
             placeholder={mode === 'describe' ? 'A cozy mystery by the sea' : 'Coastal mystery'} />
         </label>
         <label>Max hours (optional)<input type="number" name="hours" min="0.1" max="100" step="0.1" placeholder="Any length" /></label>
+      </div>
+      <EditionFields languages={languages} />
+      <small>Language and edition filters require explicit catalog labels, so matches may be sparse.
+        {canRefine && ' Leave a filter at Any to keep the current search’s constraint, or start a new search to clear it.'}</small>
+      <div className="ls-tools">
         {canRefine && <button type="submit" className="ls-primary">Refine results</button>}
         <button type="submit" value="fresh" className={canRefine ? undefined : 'ls-primary'}>
           {mode === 'describe' && turns.length ? 'Start new search' : 'Search Scout'}
@@ -296,6 +347,7 @@ function Scout({ binding, denied, forget }: {
         <small>{book.reason}</small>
         <h2>{book.title}</h2><p>{book.author}</p>
         <small>{[book.genre, book.durationSeconds && Math.ceil(book.durationSeconds / 60) + ' min'].filter(Boolean).join(' · ')}</small>
+        {editionDescription(book) && <small>{editionDescription(book)}</small>}
         <div className="ls-tools">
           {(['accepted', 'rejected'] as const).map(value => {
             const active = book.verdict === value;
@@ -313,13 +365,15 @@ function Scout({ binding, denied, forget }: {
   </fieldset>;
 }
 
-function Collection({ shelf, change, shown, denied, forget }: {
+function Collection({ shelf, change, shown, denied, forget, libraryLanguages }: {
   forget: ForgetVote;
   denied: (status: number) => void;
   shelf: Shelf; change: (value: object) => void; shown: (slateId: string, binding: string) => void;
+  libraryLanguages: readonly string[];
 }) {
   const [tab, setTab] = useState('For you');
   const [search, setSearch] = useState('');
+  const [edition, setEdition] = useState<Edition>({});
   const [limit, setLimit] = useState(24);
   const picks = tab === 'For you';
   const seriesPicks = tab === 'Next in series';
@@ -341,6 +395,8 @@ function Collection({ shelf, change, shown, denied, forget }: {
   const searchText = search.trim().toLowerCase();
   const list = searchable
     ? shelf.books.filter(book => (tab !== 'Saved' || book.saved) &&
+      (edition.language == null || book.language === edition.language) &&
+      (edition.abridged == null || book.abridged === edition.abridged) &&
       [book.title, book.author, ...book.genres, ...(book.narrators ?? []), book.series]
         .join(' ').toLowerCase().includes(searchText))
       .map(book => ({ book, reason: '' }))
@@ -351,13 +407,20 @@ function Collection({ shelf, change, shown, denied, forget }: {
   return <>
     <nav aria-label="My books">{['For you', 'Next in series', 'Library', 'Saved', 'Scout'].map(name =>
       <button key={name} aria-pressed={name === tab} onClick={() => {
-        setTab(name); setSearch(''); setLimit(24);
+        if (name !== tab) { setTab(name); setSearch(''); setEdition({}); setLimit(24); }
       }}>{name}</button>)}</nav>
-    {tab === 'Scout' ? <Scout key={shelf.syncedAt} binding={binding} denied={denied} forget={forget} /> : <>
-    {searchable && <input aria-label="Search books" type="search" placeholder="Search title, author, narrator, genre or series"
-      value={search} onChange={e => { setSearch(e.target.value); setLimit(24); }} />}
+    {tab === 'Scout' ? <Scout key={shelf.syncedAt} binding={binding} denied={denied} forget={forget}
+      languages={shelf.scoutLanguages ?? []} /> : <>
+    {searchable && <div className="ls-library-filters">
+      <input aria-label="Search books" type="search" placeholder="Search title, author, narrator, genre or series"
+        value={search} onChange={e => { setSearch(e.target.value); setLimit(24); }} />
+      <EditionFields key={tab} languages={libraryLanguages} initial={edition} onChange={next => {
+        setEdition(current => ({ ...current, ...next })); setLimit(24);
+      }} />
+      <small>Language and edition filters exclude books with missing information for that field.</small>
+    </div>}
     {!list.length && <p>{seriesPicks ? 'No next volumes found. Finish a book in a series and sync your library to check for the next volume.'
-      : tab === 'Saved' && !searchText ? 'Use the bookmark on a book to save it here.'
+      : tab === 'Saved' && !searchText && !edition.language && edition.abridged == null ? 'Use the bookmark on a book to save it here.'
       : picks ? 'No matching picks. Check your preferences or sync your library.' : 'No books found.'}</p>}
     <div className="ls-grid">{list.slice(0, limit).map(({ book, reason }) => (
       <article className="ls-panel" key={book.id}>
@@ -369,6 +432,7 @@ function Collection({ shelf, change, shown, denied, forget }: {
         {!!book.narrators?.length && <small>Narrated by {book.narrators.join(', ')}</small>}
         {book.series && <small>{book.series}{book.seriesSequence != null && ' · Book ' + book.seriesSequence}</small>}
         <small>{book.genres.slice(0, 3).join(' · ')}</small>
+        {editionDescription(book) && <small>{editionDescription(book)}</small>}
         <div className="ls-tools">
           {(['accepted', 'rejected'] as const).map(verdict => {
             const active = book.verdict === verdict;
@@ -499,11 +563,14 @@ export default function ListenerApp() {
     return () => { events?.close(); window.removeEventListener('pageshow', restore); };
   }, [clear, send]);
 
-  const { libraryGenres, libraryAuthors, libraryNarrators } = useMemo(() => {
+  const { libraryGenres, libraryAuthors, libraryNarrators, libraryLanguages } = useMemo(() => {
     const genreSet = new Set<string>();
     const authorSet = new Set<string>();
     const narratorSet = new Set<string>();
+    const languageSet = new Set<string>();
+    if (shelf?.preferences.language) languageSet.add(shelf.preferences.language);
     for (const book of shelf?.books ?? []) {
+      if (book.language) languageSet.add(book.language);
       for (const genre of book.genres) {
         const trimmed = genre.trim();
         if (trimmed) genreSet.add(trimmed);
@@ -519,6 +586,7 @@ export default function ListenerApp() {
       libraryGenres: [...genreSet].sort((a, b) => a.localeCompare(b)),
       libraryAuthors: [...authorSet].sort((a, b) => a.localeCompare(b)),
       libraryNarrators: [...narratorSet].sort((a, b) => a.localeCompare(b)),
+      libraryLanguages: [...languageSet],
     };
   }, [shelf]);
 
@@ -559,9 +627,10 @@ export default function ListenerApp() {
         libraryGenres={libraryGenres}
         libraryAuthors={libraryAuthors}
         libraryNarrators={libraryNarrators}
+        libraryLanguages={libraryLanguages}
         save={preferences => send('change', { type: 'preferences', preferences }, shelf.binding)}
       />
-        : <Collection shelf={shelf} shown={shown} forget={body => forgetVote(body, shelf)} denied={status => {
+        : <Collection shelf={shelf} libraryLanguages={libraryLanguages} shown={shown} forget={body => forgetVote(body, shelf)} denied={status => {
           clear();
           setUnconfirmed(status !== 401);
           setError(status === 401 ? 'Please sign in again.' : 'Your library access changed. Please try again.');

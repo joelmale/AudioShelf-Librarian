@@ -445,7 +445,7 @@ export class ABSClient {
   private async request<T>(
     method: string,
     path: string,
-    schema: z.ZodType<T>,
+    schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     body?: unknown
   ): Promise<T> {
     const raw = await this.execute(method, path, body);

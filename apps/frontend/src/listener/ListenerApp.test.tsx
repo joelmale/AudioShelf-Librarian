@@ -477,6 +477,8 @@ it('captures all three preference fields as chips and offers genre normalization
       avoid: ['Scary'],
       narrators: [],
       avoidNarrators: [],
+      language: null,
+      abridged: null,
       hideFinished: true,
     },
   });
@@ -512,7 +514,7 @@ it('suggests narrators from visible credits and submits empty preferences to cle
   await act(async () => form.requestSubmit());
   const save = fetchMock.mock.calls.find(([url]) => url === '/api/listener/change')!;
   expect(JSON.parse(String(save[1]!.body))).toEqual({
-    type: 'preferences', preferences: { ...shelf.preferences, narrators: [], avoidNarrators: [] },
+    type: 'preferences', preferences: { ...shelf.preferences, narrators: [], avoidNarrators: [], language: null, abridged: null },
   });
 });
 
@@ -579,6 +581,96 @@ it('saves narrator names with commas directly from uncommitted form fields', asy
   await act(async () => form.requestSubmit());
   const save = fetchMock.mock.calls.find(([url]) => url === '/api/listener/change')!;
   expect(JSON.parse(String(save[1]!.body)).preferences).toEqual({
-    ...shelf.preferences, narrators: ['Bray, R.C.'], avoidNarrators: ['Reader, A.'],
+    ...shelf.preferences, narrators: ['Bray, R.C.'], avoidNarrators: ['Reader, A.'], language: null, abridged: null,
   });
+});
+
+function chooseEdition(element: HTMLElement, name: 'language' | 'abridged', value: string) {
+  const select = element.querySelector<HTMLSelectElement>(`select[name=${name}]`)!;
+  select.value = value;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+it('preserves a saved language outside the visible catalog and submits false or explicit clears', async () => {
+  const withEdition = { ...shelf, preferences: { ...shelf.preferences, language: 'Spanish', abridged: true },
+    books: [{ ...shelf.books[0], language: 'English' }] };
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(withEdition))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockImplementation(async () => Response.json(withEdition));
+  const element = await render();
+  const open = () => act(async () => element.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click());
+  await open();
+  expect(element.querySelector<HTMLSelectElement>('select[name=language]')!.value).toBe('Spanish');
+  await act(async () => {
+    chooseEdition(element, 'language', 'English');
+    chooseEdition(element, 'abridged', 'false');
+    element.querySelector('form')!.requestSubmit();
+  });
+  await open();
+  await act(async () => {
+    chooseEdition(element, 'language', '');
+    chooseEdition(element, 'abridged', '');
+    element.querySelector('form')!.requestSubmit();
+  });
+  expect(mock.mock.calls.filter(([url]) => url === '/api/listener/change')
+    .map(([, init]) => JSON.parse(String(init!.body)).preferences)).toMatchObject([
+    { language: 'English', abridged: false }, { language: null, abridged: null },
+  ]);
+});
+
+it('filters Library and Saved temporarily and shows known edition metadata', async () => {
+  const books = [
+    { ...shelf.books[0], language: 'English', abridged: false, saved: true },
+    { ...shelf.books[0], id: 'two', title: 'Bridge', language: 'French', abridged: true, saved: true },
+    { ...shelf.books[0], id: 'three', title: 'Dunes', saved: true },
+  ];
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ ...shelf, books }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  const element = await render();
+  const click = (text: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(button => button.textContent === text)!.click());
+  const titles = () => Array.from(element.querySelectorAll('article h2'), title => title.textContent);
+  await click('Library');
+  await act(async () => chooseEdition(element, 'abridged', 'false'));
+  expect(titles()).toEqual(['Seaside']);
+  expect(element.querySelector('article')!.textContent).toContain('English · Unabridged');
+  await click('Saved');
+  expect(titles()).toEqual(['Seaside', 'Bridge', 'Dunes']);
+  await act(async () => chooseEdition(element, 'language', 'French'));
+  expect(titles()).toEqual(['Bridge']);
+  expect(mock).toHaveBeenCalledTimes(2);
+});
+
+it('sends edition constraints for both Scout modes and preserves them in refinement history', async () => {
+  const result = { slateId: 'external', results: [{ providerId: 37, title: 'Harbor', author: 'Bay',
+    language: 'French', abridged: false, verdict: null }] };
+  const mock = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ ...shelf, scoutLanguages: ['French'] }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockImplementation(async () => Response.json(result));
+  const element = await render();
+  const click = (text: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(button => button.textContent === text)!.click());
+  const ask = (query: string, language: string, abridged: string) => act(async () => {
+    chooseEdition(element, 'language', language);
+    chooseEdition(element, 'abridged', abridged);
+    element.querySelector<HTMLInputElement>('[name=query]')!.value = query;
+    element.querySelector('form')!.requestSubmit();
+  });
+  await click('Scout');
+  await ask('Harbor', 'French', 'false');
+  expect(element.querySelector('article')!.textContent).toContain('French · Unabridged');
+  await ask('Mystery', '', '');
+  await click('Describe');
+  await ask('A coastal mystery', 'French', 'false');
+  await ask('Make it lighter', '', '');
+  expect(mock.mock.calls.filter(([url]) => url === '/api/listener/scout')
+    .map(([, init]) => JSON.parse(String(init!.body)))).toEqual([
+    { query: 'Harbor', language: 'French', abridged: false },
+    { query: 'Mystery' },
+    { query: 'A coastal mystery', mode: 'describe', language: 'French', abridged: false },
+    { query: 'Make it lighter', mode: 'describe', previous: [
+      { query: 'A coastal mystery', language: 'French', abridged: false },
+    ] },
+  ]);
 });

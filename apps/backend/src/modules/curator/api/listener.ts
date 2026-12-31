@@ -100,11 +100,11 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     const store = db.listener(server, user);
     const state = resolveScoutVotes(books, store.read(new Set(books.map(b => b.id)), visible), store.scout.votes());
     const now = Date.now();
-    const maxHours = plan?.maxHours ?? input.maxHours;
-    const picks = rankScout(catalog, books, state, maxHours, now, buildGenreAliasLookup(db),
+    const filters = plan ?? input;
+    const picks = rankScout(catalog, books, state, filters, now, buildGenreAliasLookup(db),
       plan && { ...plan, referenceGenre });
     res.json({ ...store.scout.issue(picks, now),
-      interpretation, missingRuntimes: maxHours !== undefined && catalog.some(b => b.durationSeconds === null) });
+      interpretation, missingRuntimes: filters.maxHours !== undefined && catalog.some(b => b.durationSeconds === null) });
   });
 
   router.post(['/scout/history', '/scout/forget'], async (req, res) => {

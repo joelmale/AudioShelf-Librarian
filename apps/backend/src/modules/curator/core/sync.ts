@@ -111,6 +111,8 @@ export function mapItemToBook(item: ABSLibraryItem, now: number, libraryId?: str
     lastSeenSyncId: syncId ?? null,
     syncStatus: 'active', deletedAt: null,
     narrator: parseNarrators(meta.narratorName),
+    language: meta.language ?? null,
+    abridged: meta.abridged ?? null,
   };
 }
 

@@ -159,3 +159,20 @@ it('rolls back base preference changes if writing narrator choices fails', () =>
   } }, 1)).toThrow('failure');
   expect(a.read(all).preferences).toMatchObject({ authors: [], narrators: [], hideFinished: true });
 });
+
+it('saves nullable edition filters independently and leaves the old preferences document readable', () => {
+  const base = { genres: [], authors: [], hideFinished: true, avoid: [] };
+  a.change({ type: 'preferences', preferences: { ...base, language: 'French', abridged: false } }, 1);
+  const stored = db.prepare('SELECT preferences FROM listener_profiles').get() as { preferences: string };
+  expect(JSON.parse(stored.preferences)).toEqual(base);
+  db.exec(listenerSchema);
+  const reopened = new ListenerStore(db, 'server', 'a');
+  reopened.change({ type: 'preferences', preferences: { ...base, narrators: ['Reef'] } }, 2);
+  expect(reopened.read(all).preferences).toMatchObject({ language: 'French', abridged: false });
+  reopened.change({ type: 'preferences', preferences: { ...base, language: null } }, 3);
+  expect(a.read(all).preferences).toMatchObject({ language: null, abridged: false, narrators: ['Reef'] });
+  db.exec("CREATE TRIGGER fail_editions BEFORE INSERT ON listener_edition_preferences BEGIN SELECT RAISE(ABORT,'failure'); END");
+  expect(() => a.change({ type: 'preferences', preferences: { ...base, abridged: true, genres: ['New'] } }, 4))
+    .toThrow('failure');
+  expect(a.read(all).preferences).toMatchObject({ genres: [], abridged: false });
+});

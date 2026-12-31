@@ -265,6 +265,9 @@ export interface Book {
    * narrator is known, distinct from an empty list.
    */
   narrator?: string[] | null;
+  /** Recording metadata as reported by ABS. Absence is distinct from false. */
+  language?: string | null;
+  abridged?: boolean | null;
 }
 
 /** Provenance of a tag — determines trust tier for filtering. */
@@ -516,6 +519,8 @@ export const absBookMetadataSchema = z
     subtitle: z.string().nullable().optional(),
     authorName: z.string().nullable().optional(),
     narratorName: z.string().nullable().optional(),
+    language: z.string().trim().min(1).max(80).nullish().catch(null),
+    abridged: z.boolean().nullish().catch(null),
     seriesName: z.string().nullable().optional(),
     series: z.array(absSeriesEntrySchema).optional(),
     genres: z.array(z.string()).nullable().optional(),

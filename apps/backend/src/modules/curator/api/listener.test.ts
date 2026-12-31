@@ -137,7 +137,7 @@ it('carries a private Scout vote onto an imported work once, respects local choi
   const hidden = await shelf(a);
   expect(hidden.books).toContainEqual(expect.objectContaining({ id: imported, verdict: 'rejected', fromScout: true }));
   expect(hidden.recommendations).not.toContainEqual(expect.objectContaining({ id: imported }));
-  expect(hidden.preferences).toEqual({ ...preferences, narrators: [], avoidNarrators: [] });
+  expect(hidden.preferences).toEqual({ ...preferences, narrators: [], avoidNarrators: [], language: null, abridged: null });
   for (let i = 0; i < 2; i++) {
     const s = await shelf(b);
     expect(s.books).toContainEqual(expect.objectContaining({ id: imported, verdict: 'accepted', fromScout: true }));
@@ -240,7 +240,7 @@ it('enforces hard filters before preferences, drops unsafe metadata and collapse
   const { results } = await result.json();
   expect(results).toHaveLength(2);
   expect(results[0]).toEqual({ title: 'Sun', author: 'Bay', providerId: 9, genre: 'Mystery',
-    durationSeconds: 28800, reason: 'Favorite author', verdict: null });
+    language: null, abridged: null, durationSeconds: 28800, reason: 'Favorite author', verdict: null });
   expect(results[1].providerId).toBe(8);
 });
 
@@ -320,7 +320,7 @@ it('isolates profiles, playback, preferences, saves and votes on the same books'
   expect(again.preferences.genres).toEqual([]);
   expect(again.taste.positives).toBe(5);
   expect(again.books).toContainEqual(expect.objectContaining({ id: 'garden', saved: true, verdict: 'rejected' }));
-  expect((await login('b')).shelf.preferences).toEqual({ ...prefs, narrators: [], avoidNarrators: [] });
+  expect((await login('b')).shelf.preferences).toEqual({ ...prefs, narrators: [], avoidNarrators: [], language: null, abridged: null });
   expect(db.listener('https://elsewhere.test', 'b').read(new Set(['garden'])).votes).toEqual([]);
   expect(db.getAllListeningProgress()).toEqual([]);
   expect(db.getRecFeedback()).toEqual([]);
@@ -720,4 +720,82 @@ it('promotes the exact successor above newer books without needing a taste profi
   const ambiguous = await refresh();
   expect(ambiguous.nextInSeries).toEqual([]);
   expect(ambiguous.recommendations).not.toContainEqual(expect.objectContaining({ id: 'two' }));
+});
+
+it('selects an eligible edition before deduplication and scopes filters to the listener', async () => {
+  const { db, login, catalog, post } = await setup();
+  const series = { series: 'Harbor', author: 'Bay' };
+  db.upsertBook({ ...db.getBook('one')!, ...series, seriesSequence: 1, language: 'fr', abridged: true });
+  db.upsertBook({ ...db.getBook('garden')!, ...series, seriesSequence: 2, title: 'Tides (Spanish Edition)',
+    language: 'es-MX', abridged: false });
+  db.upsertBook({ ...db.getBook('moon')!, ...series, seriesSequence: 2, title: 'Tides', language: 'English', abridged: true });
+  db.upsertBook({ ...db.getBook('restricted')!, language: 'de', abridged: true });
+  const a = await login('a');
+  const b = await login('b');
+  expect(a.shelf.books.map((book: { language: string }) => book.language)).not.toContain('German');
+  const base = { genres: [], authors: [], avoid: [], hideFinished: true };
+  const change = async (patch: object) => (await a.change({ type: 'preferences', preferences: { ...base, ...patch } })).json();
+  const selected = await change({ language: 'spa', abridged: false });
+  expect(selected.preferences).toMatchObject({ language: 'Spanish', abridged: false });
+  expect(selected.books).toContainEqual(expect.objectContaining({ id: 'moon', language: 'English', abridged: true }));
+  expect(selected.nextInSeries).toEqual(['garden']);
+  expect(selected.recommendations).toEqual([{ id: 'garden', reason: 'Next in Harbor' }]);
+  expect((await change({})).nextInSeries).toEqual(['garden']);
+  expect((await change({ language: 'English' })).recommendations).toEqual([]);
+  expect((await change({ abridged: true })).nextInSeries).toEqual(['moon']);
+  expect((await login('a')).shelf.preferences).toMatchObject({ language: 'English', abridged: true });
+  expect(b.shelf.preferences).toMatchObject({ language: null, abridged: null });
+  expect((await login('b')).shelf.preferences).toMatchObject({ language: null, abridged: null });
+  catalog.results = [item(91, 'Unknown', 'Moss')];
+  const again = await login('a');
+  const scout = await post('scout', again.key, { query: 'mystery' }, again.shelf.binding);
+  expect((await scout.json()).results).toHaveLength(1);
+  expect((await change({ language: null, abridged: null })).preferences).toMatchObject({ language: null, abridged: null });
+  for (const invalid of [{ abridged: 'false' }, { language: 'not a language' }]) {
+    expect((await a.change({ type: 'preferences', preferences: { ...base, ...invalid } })).status).toBe(400);
+  }
+});
+
+it('filters Scout on explicit labels before collapsing editions and preserves constraints during refinements', async () => {
+  const { login, post, catalog } = await setup();
+  const a = await login('a');
+  const search = (body: object) => post('scout', a.key, body, a.shelf.binding);
+  catalog.results = [
+    { ...item(1, 'Unknown', 'Sea'), country: 'USA', description: 'Unabridged English audiobook' },
+    item(2, 'Harbor (English Edition) (Abridged)', 'Reef'),
+    item(3, 'Harbor (English Edition) (Unabridged)', 'Reef'),
+    item(4, 'Harbor (Spanish Edition) (Unabridged)', 'Reef'),
+    item(5, 'Abridged Tales', 'Sea'),
+  ];
+  const filtered = await (await search({ query: 'mystery', abridged: false, language: 'en' })).json();
+  expect(filtered.results).toEqual([expect.objectContaining({ providerId: 3, language: 'English', abridged: false })]);
+  expect((await post('scout/vote', a.key, { slateId: filtered.slateId, providerId: 2,
+    verdict: 'accepted' }, a.shelf.binding)).status).toBe(404);
+  expect((await (await search({ query: 'mystery', abridged: true })).json()).results)
+    .toEqual([expect.objectContaining({ providerId: 2, abridged: true })]);
+  const turn = { query: 'An unabridged mystery in Spanish' };
+  const described = await (await search({ ...turn, mode: 'describe' })).json();
+  expect(described.results).toEqual([expect.objectContaining({ providerId: 4, language: 'Spanish', abridged: false })]);
+  expect(described.interpretation).toEqual(expect.arrayContaining(['Language · Spanish', 'Unabridged']));
+  expect(catalog.calls.map(c => c.url.searchParams.get('term'))).toEqual(['mystery', 'mystery', 'mystery']);
+  const follow = { mode: 'describe', previous: [turn], query: 'Make it lighter' };
+  expect((await (await search(follow)).json()).results).toEqual(described.results);
+  const count = catalog.calls.length;
+  for (const conflict of [{ language: 'English' }, { abridged: true }, { query: 'in English' }]) {
+    expect((await search({ ...follow, ...conflict })).status).toBe(422);
+  }
+  expect(catalog.calls).toHaveLength(count);
+  expect((await (await search({ query: 'mystery', language: 'German' })).json()).results).toEqual([]);
+  expect((await (await search({ query: 'mystery' })).json()).results).toContainEqual(expect.objectContaining({ providerId: 1 }));
+});
+
+it('clarifies negated or multiple edition requests before catalog access', async () => {
+  const { login, post, catalog } = await setup();
+  const a = await login('a');
+  const search = (body: object) => post('scout', a.key, body, a.shelf.binding);
+  for (const query of ['mystery, anything but abridged', 'mystery apart from abridged',
+    'mystery in Spanish or French', 'mystery in English and French']) {
+    expect((await search({ mode: 'describe', query })).status).toBe(422);
+  }
+  expect(catalog.calls).toHaveLength(0);
 });

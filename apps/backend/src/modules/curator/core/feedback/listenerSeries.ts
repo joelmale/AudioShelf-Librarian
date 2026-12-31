@@ -1,3 +1,4 @@
+import { parseEditionTitle } from '../edition.js';
 import type { Book } from '../types.js';
 
 type Volume = Pick<Book, 'id' | 'title' | 'author' | 'series' | 'seriesSequence'>;
@@ -6,7 +7,7 @@ export const normalizedCredit = (name: string) =>
   name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 
 function workTitle(title: string) {
-  return normalizedCredit(title).replace(/\s*[([](?:unabridged|abridged)[)\]]$/i, '').trim();
+  return normalizedCredit(parseEditionTitle(title).title);
 }
 
 interface Slot {
