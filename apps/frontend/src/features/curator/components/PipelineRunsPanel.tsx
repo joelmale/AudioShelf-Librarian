@@ -418,6 +418,11 @@ interface RunSectionProps {
   extraOption?: ExtraOption;
   /** Disables the run button when there is provably nothing to do. */
   runDisabled?: (extraChecked: boolean) => boolean;
+  /** Optional zero-cost companion action (e.g. re-grounding stored tags). */
+  secondaryAction?: {
+    label: string;
+    onRun: (body: { dryRun: boolean }) => Promise<{ operationId: string }>;
+  };
 }
 
 /**
@@ -441,6 +446,7 @@ function RunSection({
   renderSummary,
   extraOption,
   runDisabled,
+  secondaryAction,
 }: RunSectionProps) {
   const toast = useToast();
   const invalidate = useInvalidate();
@@ -484,6 +490,16 @@ function RunSection({
     onError: (e: Error) => toast(e.message, 'error'),
   });
 
+  const secondaryRun = useMutation({
+    mutationFn: (isDryRun: boolean) => secondaryAction!.onRun({ dryRun: isDryRun }),
+    onSuccess: (result, isDryRun) => {
+      setOpId(result.operationId);
+      invalidate(['operations']);
+      toast(isDryRun ? `${secondaryAction!.label} dry run started` : `${secondaryAction!.label} started`, 'success');
+    },
+    onError: (e: Error) => toast(e.message, 'error'),
+  });
+
   const active = op.data ? !isTerminal(op.data.status) : false;
   const progress = op.data?.progress;
   const dryRunPlan = dryRunPlanCount(op.data?.summary);
@@ -511,7 +527,12 @@ function RunSection({
 
       <div className="row">
         <label className="checkbox">
-          <input type="checkbox" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} disabled={active} />
+          <input
+            type="checkbox"
+            checked={dryRun}
+            onChange={(e) => setDryRun(e.target.checked)}
+            disabled={active || run.isPending || secondaryRun.isPending}
+          />
           Dry run (no calls)
         </label>
         <label className="checkbox">
@@ -530,10 +551,19 @@ function RunSection({
           </label>
         )}
         <span className="spacer" />
+        {secondaryAction && (
+          <button
+            className="btn secondary"
+            onClick={() => secondaryRun.mutate(dryRun)}
+            disabled={active || run.isPending || secondaryRun.isPending}
+          >
+            {secondaryAction.label}
+          </button>
+        )}
         <button
           className="btn"
           onClick={() => run.mutate()}
-          disabled={active || run.isPending || (runDisabled ? runDisabled(extraChecked) : false)}
+          disabled={active || run.isPending || secondaryRun.isPending || (runDisabled ? runDisabled(extraChecked) : false)}
         >
           {label}
         </button>
@@ -785,6 +815,10 @@ export function PipelineRunsPanel() {
           );
         }}
         runDisabled={(retagAll) => (retagAll ? totalBooks : untagged) === 0}
+        secondaryAction={{
+          label: 'Re-ground stored tags (free)',
+          onRun: ({ dryRun }) => api.regroundTags({ dryRun, includePromptStale: true }),
+        }}
         extraOption={{
           key: 'retagAll',
           label: 'Retag all books (clears existing tags first)',

@@ -934,6 +934,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  regroundTags: (body: { dryRun?: boolean; bookIds?: string[]; includePromptStale?: boolean }) =>
+    http<{ operationId: string; status: string }>('/tags/reground', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   deleteBookTags: (id: string) => http<unknown>(`/books/${encodeURIComponent(id)}/tags`, { method: 'DELETE' }),
 
   enrichmentRun: (body: PipelineRunBody) =>

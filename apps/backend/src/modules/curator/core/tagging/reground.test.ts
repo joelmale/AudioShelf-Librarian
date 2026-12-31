@@ -245,3 +245,153 @@ describe('regroundBooks — human suppressions', () => {
     expect(second.needsRetag).toBe(0);
   });
 });
+
+describe('regroundBooks — includePromptStale', () => {
+  it('recomposes prompt-changed + compose-changed books while preserving storedPromptHash and needsRetag', async () => {
+    const db = freshDb();
+    db.upsertBook(BOOK);
+    // Simulate a prior run with an older prompt hash and older compose hash.
+    const oldPromptHash = 'old-prompt-hash';
+    const oldComposeHash = 'old-compose-hash';
+    const entities = db.getEntitiesForBook(BOOK.id);
+    db.replaceBookTags(BOOK.id, composeBookTags(BOOK, PROPOSALS, db), 1000);
+    db.recordTagRun(BOOK.id, evaluableTagCategories(BOOK, entities), TAG_SCHEMA_VERSION, 1000, {
+      proposals: serializeProposals(PROPOSALS),
+      promptHash: oldPromptHash,
+      composeHash: oldComposeHash,
+    });
+    // Add an entity that lets the stored Ben Hannigan proposal ground cleanly.
+    db.replaceBookEntities(BOOK.id, [{ entity: 'Benjamin Hanscom', kind: 'person', sources: ['openlibrary'] }]);
+
+    // Default (false) still skips prompt-changed.
+    const skipped = await regroundBooks(db, { taggingModel: MODEL, now: () => 2000 });
+    expect(skipped.byReason['prompt-changed']).toBe(1);
+    expect(skipped.regroundable).toBe(0);
+    expect(skipped.changed).toBe(0);
+    expect(skipped.needsRetag).toBe(1);
+
+    // Dry run reports change without mutating tags or hashes.
+    const dry = await regroundBooks(db, {
+      taggingModel: MODEL,
+      includePromptStale: true,
+      dryRun: true,
+      now: () => 2500,
+    });
+    expect(dry.dryRun).toBe(true);
+    expect(dry.regroundable).toBe(1);
+    expect(dry.changed).toBe(1);
+    expect(dry.needsRetag).toBe(1);
+    expect(tagStrings(db, BOOK.id)).not.toContain('character:benjamin-hanscom@external:openlibrary');
+
+    // Real run applies the recomposed tags, keeps needsRetag honest, and preserves oldPromptHash.
+    const applied = await regroundBooks(db, {
+      taggingModel: MODEL,
+      includePromptStale: true,
+      now: () => 3000,
+    });
+    expect(applied.regroundable).toBe(1);
+    expect(applied.changed).toBe(1);
+    expect(applied.needsRetag).toBe(1);
+    expect(tagStrings(db, BOOK.id)).toContain('character:benjamin-hanscom@external:openlibrary');
+
+    const [stored] = db.getTagStaleCandidates([BOOK.id]);
+    expect(stored!.storedPromptHash).toBe(oldPromptHash);
+
+    // Second pass with includePromptStale settles (composeHash now matches).
+    const second = await regroundBooks(db, {
+      taggingModel: MODEL,
+      includePromptStale: true,
+      now: () => 4000,
+    });
+    expect(second.regroundable).toBe(0);
+    expect(second.changed).toBe(0);
+    expect(second.needsRetag).toBe(1);
+  });
+
+  it('still skips never-recorded, schema-changed, and missing-proposal books when includePromptStale is true', async () => {
+    const db = freshDb();
+    const unrecorded: Book = { ...BOOK, id: 'b-unrec', title: 'Unrecorded' };
+    const wrongSchema: Book = { ...BOOK, id: 'b-schema', title: 'Wrong Schema' };
+    const noProposals: Book = { ...BOOK, id: 'b-noprop', title: 'No Proposals' };
+    for (const b of [unrecorded, wrongSchema, noProposals]) {
+      db.upsertBook(b);
+      db.replaceBookTags(b.id, composeBookTags(b, PROPOSALS, db), 1000);
+    }
+    db.recordTagRun(unrecorded.id, evaluableTagCategories(unrecorded, []), TAG_SCHEMA_VERSION, 1000);
+    db.recordTagRun(wrongSchema.id, evaluableTagCategories(wrongSchema, []), TAG_SCHEMA_VERSION - 1, 1000, {
+      proposals: serializeProposals(PROPOSALS),
+      promptHash: 'old-prompt',
+      composeHash: 'old-compose',
+    });
+    db.recordTagRun(noProposals.id, evaluableTagCategories(noProposals, []), TAG_SCHEMA_VERSION, 1000, {
+      proposals: '',
+      promptHash: 'old-prompt',
+      composeHash: 'old-compose',
+    });
+
+    const result = await regroundBooks(db, {
+      taggingModel: MODEL,
+      includePromptStale: true,
+      now: () => 2000,
+    });
+    expect(result.regroundable).toBe(0);
+    expect(result.changed).toBe(0);
+    expect(result.needsRetag).toBe(3);
+  });
+
+  it('preserves storedPromptHash on the sameTags no-op branch and settles without double-counting corrupt proposals', async () => {
+    const db = freshDb();
+    const unchanged: Book = { ...BOOK, id: 'b-same', title: 'Same' };
+    const corrupt: Book = { ...BOOK, id: 'b-corrupt', title: 'Corrupt' };
+    db.upsertBook(unchanged);
+    db.upsertBook(corrupt);
+
+    db.replaceBookTags(unchanged.id, composeBookTags(unchanged, PROPOSALS, db), 1000);
+    db.recordTagRun(unchanged.id, evaluableTagCategories(unchanged, []), TAG_SCHEMA_VERSION, 1000, {
+      proposals: serializeProposals(PROPOSALS),
+      promptHash: 'old-prompt-same',
+      composeHash: 'old-compose-same',
+    });
+    // Entity that doesn't match proposals -> composeHash moves, tags stay identical.
+    db.replaceBookEntities(unchanged.id, [{ entity: 'Unrelated Person', kind: 'person', sources: ['openlibrary'] }]);
+
+    const first = await regroundBooks(db, {
+      taggingModel: MODEL,
+      includePromptStale: true,
+      bookIds: [unchanged.id],
+      now: () => 2000,
+    });
+    expect(first.regroundable).toBe(1);
+    expect(first.changed).toBe(0);
+    expect(first.needsRetag).toBe(1);
+    const [stored] = db.getTagStaleCandidates([unchanged.id]);
+    expect(stored!.storedPromptHash).toBe('old-prompt-same');
+
+    const second = await regroundBooks(db, {
+      taggingModel: MODEL,
+      includePromptStale: true,
+      bookIds: [unchanged.id],
+      now: () => 3000,
+    });
+    expect(second.regroundable).toBe(0);
+    expect(second.changed).toBe(0);
+    expect(second.needsRetag).toBe(1);
+
+    // Corrupt JSON proposals with prompt-changed + compose-changed must count needsRetag ONCE, not twice.
+    db.replaceBookTags(corrupt.id, composeBookTags(corrupt, PROPOSALS, db), 1000);
+    db.recordTagRun(corrupt.id, evaluableTagCategories(corrupt, []), TAG_SCHEMA_VERSION, 1000, {
+      proposals: '{bad json',
+      promptHash: 'old-prompt-corrupt',
+      composeHash: 'old-compose-corrupt',
+    });
+    const corruptResult = await regroundBooks(db, {
+      taggingModel: MODEL,
+      includePromptStale: true,
+      bookIds: [corrupt.id],
+      now: () => 4000,
+    });
+    expect(corruptResult.regroundable).toBe(0);
+    expect(corruptResult.changed).toBe(0);
+    expect(corruptResult.needsRetag).toBe(1);
+  });
+});

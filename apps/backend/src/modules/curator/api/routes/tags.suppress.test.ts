@@ -7,7 +7,7 @@
  * actually applied.
  */
 import express from 'express';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { CuratorDb } from '../../core/db.js';
 import { createStubEmbeddingCreator } from '../../core/retrieval/fixtures/stubEmbedder.js';
@@ -75,17 +75,26 @@ function buildApp(db: CuratorDb) {
   const app = express();
   app.use(express.json());
   const noop = { error: () => {}, warn: () => {}, info: () => {}, debug: () => {} };
+  const controller = {
+    id: 'op',
+    status: 'running',
+    checkpoint: async () => {},
+    setProgress: () => {},
+    markCompleted: vi.fn(),
+    markCancelled: vi.fn(),
+    markError: vi.fn(),
+  };
   const services = {
     db,
     config: { embeddingModel: 'stub-model', taggingConcurrency: 2, taggingModel: MODEL },
     logger: noop,
     actionLog: { record: () => {} },
-    operations: { create: () => ({ id: 'op', status: 'running' }) },
+    operations: { create: () => controller },
     embeddingCreator: createStubEmbeddingCreator(),
   } as unknown as ApiServices;
   app.use('/api', createTagsRouter(services));
   app.use(errorHandler(noop as never));
-  return app;
+  return Object.assign(app, { controller });
 }
 
 async function listen(app: express.Express): Promise<string> {
@@ -227,5 +236,48 @@ describe('GET /books/:id/tags/suppress', () => {
     expect(await res.json()).toEqual([
       { bookId: 'it', tag: 'hard-sci-fi', category: 'genre', suppressedAt: 1500, note: 'horror, not sci-fi' },
     ]);
+  });
+});
+
+describe('POST /tags/reground', () => {
+  it('rejects malformed bodies and empty bookIds with 400, and completes includePromptStale runs cleanly', async () => {
+    const db = makeDb();
+    db.upsertBook(BOOK);
+    const app = buildApp(db);
+    const base = await listen(app);
+
+    const bad = await fetch(`${base}/api/tags/reground`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ includePromptStale: 'yes' }),
+    });
+    expect(bad.status).toBe(400);
+
+    const extra = await fetch(`${base}/api/tags/reground`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ unknown: true }),
+    });
+    expect(extra.status).toBe(400);
+
+    const emptyIds = await fetch(`${base}/api/tags/reground`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ bookIds: [] }),
+    });
+    expect(emptyIds.status).toBe(400);
+
+    const ok = await fetch(`${base}/api/tags/reground`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ dryRun: true, includePromptStale: true, bookIds: ['it'] }),
+    });
+    expect(ok.status).toBe(202);
+    expect(await ok.json()).toMatchObject({ operationId: expect.any(String) });
+
+    await vi.waitFor(() => {
+      expect(app.controller.markCompleted).toHaveBeenCalledTimes(1);
+    });
+    expect(app.controller.markError).not.toHaveBeenCalled();
   });
 });

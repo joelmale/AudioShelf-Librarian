@@ -34,6 +34,14 @@ const suppressBodySchema = termBodySchema.extend({
   note: z.string().max(500).optional(),
 });
 
+const regroundBodySchema = z
+  .object({
+    dryRun: z.boolean().optional(),
+    bookIds: z.array(z.string().min(1).max(256)).min(1).max(500).optional(),
+    includePromptStale: z.boolean().optional(),
+  })
+  .strict();
+
 export function createTagsRouter(services: ApiServices): Router {
   const router = Router();
   const { db, llmClient, absClient, operations, actionLog, logger, config, embeddingCreator } = services;
@@ -181,7 +189,11 @@ export function createTagsRouter(services: ApiServices): Router {
   router.post(
     '/tags/reground',
     asyncHandler(async (req, res) => {
-      const body = (req.body as { dryRun?: boolean; bookIds?: string[] }) ?? {};
+      const parsed = regroundBodySchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        throw new ValidationError('Invalid reground request body');
+      }
+      const body = parsed.data;
       const controller = operations.create('tag');
 
       void regroundBooks(db, {
@@ -191,6 +203,7 @@ export function createTagsRouter(services: ApiServices): Router {
         logger,
         ...(body.dryRun ? { dryRun: true } : {}),
         ...(body.bookIds ? { bookIds: body.bookIds } : {}),
+        ...(body.includePromptStale ? { includePromptStale: true } : {}),
       })
         .then((result) => {
           // Same scoped re-embed the bulk tagger does, for the same reason:

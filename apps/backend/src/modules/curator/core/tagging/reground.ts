@@ -49,6 +49,9 @@ export interface RegroundOptions {
   dryRun?: boolean;
   /** Restrict to specific books. */
   bookIds?: string[];
+  /** Also recompose books marked `prompt-changed` when stored proposals exist
+   *  and `composeHash` moved — without stamping the new `promptHash`. */
+  includePromptStale?: boolean;
   /** The tagging model whose output the stored proposals are; part of `promptHash`. */
   taggingModel: string;
   controller?: OperationController;
@@ -60,7 +63,8 @@ export interface RegroundOptions {
 
 export interface RegroundResult {
   booksScanned: number;
-  /** Books whose only drift was in compose inputs AND which kept proposals. */
+  /** Books whose compose inputs drifted AND which kept proposals (also includes
+   *  `prompt-changed` books when `includePromptStale` is enabled). */
   regroundable: number;
   /** Of those, the ones whose composed tag set actually moved and was written. */
   changed: number;
@@ -95,7 +99,9 @@ function sameTags(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /**
- * Recompose every book that is compose-stale and has stored proposals.
+ * Recompose every book that is compose-stale and has stored proposals (plus
+ * `prompt-changed` books with drifted compose inputs when `includePromptStale`
+ * is set, preserving `storedPromptHash` and `needsRetag`).
  *
  * Runs in book order with no concurrency pool, for the same reason
  * `rederive.ts` does not have one: there is no network here, so the work is
@@ -157,17 +163,27 @@ export async function regroundBooks(db: CuratorDb, options: RegroundOptions): Pr
       if (verdict === null) continue;
       result.byReason[verdict.reason] += 1;
 
-      if (verdict.kind === 'retag') {
+      const canRecomposePromptStale =
+        Boolean(options.includePromptStale) &&
+        verdict.reason === 'prompt-changed' &&
+        candidate.hasProposals &&
+        candidate.storedComposeHash !== composeHash;
+
+      const countedNeedsRetag = verdict.kind === 'retag';
+      if (countedNeedsRetag) {
         result.needsRetag += 1;
-        continue;
+        if (!canRecomposePromptStale) continue;
       }
+
+      const recordedPromptHash =
+        canRecomposePromptStale && candidate.storedPromptHash !== null ? candidate.storedPromptHash : promptHash;
 
       const proposals = parseProposals(db.getLatestTagProposals(book.id));
       if (proposals === null) {
         // `hasProposals` said there were some, so this is a corrupt payload,
         // not an old run. Count it as needing the model rather than
         // recomposing from nothing — see the module docblock.
-        result.needsRetag += 1;
+        if (!countedNeedsRetag) result.needsRetag += 1;
         logger.warn('Stored tag proposals unreadable; book needs a re-tag', { bookId: book.id });
         continue;
       }
@@ -185,7 +201,7 @@ export async function regroundBooks(db: CuratorDb, options: RegroundOptions): Pr
         if (!options.dryRun) {
           db.recordTagRun(book.id, evaluableTagCategories(book, entities), TAG_SCHEMA_VERSION, now(), {
             proposals: serializeProposals(proposals),
-            promptHash,
+            promptHash: recordedPromptHash,
             composeHash,
           });
         }
@@ -209,7 +225,7 @@ export async function regroundBooks(db: CuratorDb, options: RegroundOptions): Pr
         // what the model said, and this pass did not ask it anything.
         db.recordTagRun(book.id, evaluableTagCategories(book, entities), TAG_SCHEMA_VERSION, now(), {
           proposals: serializeProposals(proposals),
-          promptHash,
+          promptHash: recordedPromptHash,
           composeHash,
         });
       }
