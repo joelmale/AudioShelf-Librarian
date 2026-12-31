@@ -434,6 +434,26 @@ it('ignores a late denial after Library receives a new list that has not yet bee
   expect(element.querySelector('[role=alert]')).toBeNull();
 });
 
+it('hands root operator login off without calling /api/listener/open', async () => {
+  const onOperatorLogin = vi.fn();
+  const fetchMock = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204, headers: { 'X-Audioshelf-Operator': '1' } }));
+  const element = document.createElement('div');
+  document.body.append(element);
+  root = createRoot(element);
+  await act(async () => root.render(<StrictMode><ListenerApp onOperatorLogin={onOperatorLogin} /></StrictMode>));
+  const form = element.querySelector('form')!;
+  form.querySelector<HTMLInputElement>('input[name=username]')!.value = 'admin-root';
+  form.querySelector<HTMLInputElement>('input[name=password]')!.value = 'fixture';
+  await act(async () => form.requestSubmit());
+  expect(onOperatorLogin).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    '/api/listener/open',
+    '/api/listener/login',
+  ]);
+});
+
 it('captures all three preference fields as chips and offers genre normalization hints', async () => {
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
     .mockResolvedValueOnce(new Response(null, { status: 204 }))

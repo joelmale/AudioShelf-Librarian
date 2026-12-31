@@ -389,7 +389,7 @@ function Collection({ shelf, change, shown, denied, forget }: {
   </>;
 }
 
-export default function ListenerApp() {
+export default function ListenerApp({ onOperatorLogin }: { onOperatorLogin?: () => void } = {}) {
   const [shelf, setShelf] = useState<Shelf | null>(null);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -399,6 +399,8 @@ export default function ListenerApp() {
   const channel = useRef<BroadcastChannel | null>(null);
   const started = useRef(false);
   const lastShown = useRef<Pick<Shelf, 'binding' | 'slateId'> | null>(null);
+  const onOperatorLoginRef = useRef(onOperatorLogin);
+  useEffect(() => { onOperatorLoginRef.current = onOperatorLogin; }, [onOperatorLogin]);
 
   // Invalidate a pending report before React paints a replacement shelf,
   // even when the replacement arrives while the Library tab is open.
@@ -441,6 +443,11 @@ export default function ListenerApp() {
       }
       if (action === 'login' && res.ok) {
         channel.current?.postMessage('clear');
+        if (res.headers.get('x-audioshelf-operator') === '1') {
+          clear();
+          onOperatorLoginRef.current?.();
+          return;
+        }
         res = await post('open', {});
         if (seq !== generation.current) return;
       }
