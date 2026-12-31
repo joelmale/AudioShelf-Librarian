@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { parseAcceptanceQueryFile, runAcceptanceHarness } from './acceptance.js';
@@ -165,6 +166,7 @@ describe('synthetic offline evaluation', () => {
 
     const markdown = formatEvaluationReportMarkdown(report);
     expect(markdown).toContain('# Offline Ranking Evaluation Report');
+    expect(markdown).toContain('Dup (Maybe)');
     expect(markdown).toContain('`default-balanced`');
     expect(markdown).toContain('`default-with-taste`');
   });
@@ -213,7 +215,7 @@ describe('offlineEvalCli', () => {
     const judgmentsPath = path.join(dir, 'judgments.json');
     fs.writeFileSync(
       judgmentsPath,
-      JSON.stringify({ 'q01-key-west-beach-mystery': { 'syn-q01-target': 3 } }),
+      JSON.stringify({ 'q01-key-west-beach-mystery': { 'syn-q01-target': 3, 'syn-q01-book-17': 1.5 } }),
       'utf8'
     );
     out = '';
@@ -225,6 +227,112 @@ describe('offlineEvalCli', () => {
     const judgedReport = JSON.parse(out);
     expect(judgedReport.judgmentSource).toBe('human-reviewed');
     expect(judgedReport.configs[0].averages.relevanceAt5).not.toBeNull();
+  });
+
+  it('loads isolated per-listener signals with --listener-id, ignores legacy tables, and enforces precedence/validation', () => {
+    const templatePath = resolveTemplatePath();
+    const dir = makeSandbox();
+    const { snapshotPath, queriesPath, dataset } = materializeSyntheticEvaluation(dir, templatePath);
+
+    // Deliberately keep legacy rec_feedback and listening_progress populated so
+    // the test proves --listener-id skips them completely.
+    const db = new Database(snapshotPath);
+    try {
+      db.exec(`
+        CREATE TABLE listener_profiles (id INTEGER PRIMARY KEY, server TEXT NOT NULL, abs_user TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '{}', synced_at INTEGER);
+        CREATE TABLE listener_choices (listener INTEGER NOT NULL, book TEXT NOT NULL, verdict TEXT, voted_at INTEGER, saved INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(listener, book));
+        CREATE TABLE listener_progress (listener INTEGER NOT NULL, book TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(listener, book));
+        INSERT INTO listener_profiles VALUES (1, 'https://abs.test', 'u1', '{}', 1000);
+        INSERT INTO listener_profiles VALUES (2, 'https://abs.test', 'u2', '{}', 1000);
+      `);
+      const insertChoice = db.prepare('INSERT INTO listener_choices VALUES (?, ?, ?, ?, 0)');
+      const positiveIds = dataset.snapshot.books.slice(0, 6).map((b) => b.id);
+      for (const bookId of positiveIds) insertChoice.run(1, bookId, 'accepted', 1000);
+      // Saved-only row (verdict IS NULL) must be ignored.
+      insertChoice.run(1, dataset.snapshot.books[7]!.id, null, null);
+      // Explicit rejection on a finished book must override implicit finished progress.
+      const overriddenBookId = dataset.snapshot.books[6]!.id;
+      insertChoice.run(1, overriddenBookId, 'rejected', 1000);
+      db.prepare('INSERT INTO listener_progress VALUES (?, ?, ?)').run(
+        1,
+        overriddenBookId,
+        JSON.stringify({
+          bookId: overriddenBookId,
+          progress: 1,
+          isFinished: true,
+          startedAt: 900,
+          finishedAt: 1000,
+          timeListening: 3600,
+          lastPlayedAt: 1000,
+          updatedAt: 1000,
+        })
+      );
+      // Listener 2 has only 1 newer progress row (must stay inactive AND must not leak into listener 1).
+      db.prepare('INSERT INTO listener_progress VALUES (?, ?, ?)').run(
+        2,
+        dataset.snapshot.books[8]!.id,
+        JSON.stringify({
+          bookId: dataset.snapshot.books[8]!.id,
+          progress: 1,
+          isFinished: true,
+          startedAt: 9000,
+          finishedAt: 9999,
+          timeListening: 3600,
+          lastPlayedAt: 9999,
+          updatedAt: 9999,
+        })
+      );
+    } finally {
+      db.close();
+    }
+
+    let out = '';
+    expect(
+      runOfflineEvalCli(['--snapshot', snapshotPath, '--queries', queriesPath, '--listener-id', '1'], {
+        writeOut: (t) => { out += t; },
+      })
+    ).toBe(0);
+    const activeReport = JSON.parse(out);
+    expect(activeReport.tasteProfileSummary).toMatchObject({
+      active: true,
+      positiveCount: 6,
+      negativeCount: 1,
+    });
+    expect(activeReport.personalizationImpact.totalHardFilterViolationsPersonalized).toBe(0);
+
+    out = '';
+    expect(
+      runOfflineEvalCli(['--snapshot', snapshotPath, '--queries', queriesPath, '--listener-id', '2'], {
+        writeOut: (t) => { out += t; },
+      })
+    ).toBe(0);
+    const emptyReport = JSON.parse(out);
+    expect(emptyReport.tasteProfileSummary.active).toBe(false);
+
+    expect(() =>
+      runOfflineEvalCli(['--snapshot', snapshotPath, '--queries', queriesPath, '--listener-id', '999'])
+    ).toThrow('listener profile 999 not found');
+    expect(() =>
+      runOfflineEvalCli(['--snapshot', snapshotPath, '--queries', queriesPath, '--listener-id', 'abc'])
+    ).toThrow('Usage:');
+    expect(() =>
+      runOfflineEvalCli(['--snapshot', snapshotPath, '--queries', queriesPath, '--listener-id', '9007199254740993'])
+    ).toThrow('Usage:');
+    expect(() => runOfflineEvalCli(['--listener-id', '1'])).toThrow('Usage:');
+
+    // Missing listener_profiles table fails closed.
+    const noListenerDir = makeSandbox();
+    const noListener = materializeSyntheticEvaluation(noListenerDir, templatePath);
+    expect(() =>
+      runOfflineEvalCli(['--snapshot', noListener.snapshotPath, '--queries', noListener.queriesPath, '--listener-id', '1'])
+    ).toThrow('listener_profiles table');
+
+    // Invalid fractional judgment grade fails Zod validation.
+    const badFractionPath = path.join(dir, 'bad-fraction.json');
+    fs.writeFileSync(badFractionPath, JSON.stringify({ q1: { b1: 1.25 } }), 'utf8');
+    expect(() =>
+      runOfflineEvalCli(['--snapshot', snapshotPath, '--queries', queriesPath, '--judgments', badFractionPath])
+    ).toThrow();
   });
 
   it('rejects unknown flags, invalid format, incomplete snapshot args, and bad judgments', () => {
