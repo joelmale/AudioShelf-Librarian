@@ -3,7 +3,7 @@ import path from 'node:path';
 import type { OperationRegistry } from './operations.js';
 import type { CuratorDb } from './db.js';
 import type { IngestStore } from '../../librarian/ingestStore.js';
-import type { QBittorrentService, QbitTorrent } from '../../librarian/services/qbittorrent.js';
+import { torrentHashes, torrentMatchesHash, type QBittorrentService, type QbitTorrent } from '../../librarian/services/qbittorrent.js';
 import type { OperationSnapshot } from './operations.js';
 import type { EncodeHistoryItem, EncodeQueueItem } from './encoder/encodeTypes.js';
 import type { IngestJobItem } from '../../librarian/ingestStore.js';
@@ -118,6 +118,7 @@ export class ActivityAggregator {
     const inProgress: ActivityItem[] = [];
     const completed: ActivityItem[] = [];
     const transfers = new Map<string, ActivityItem>();
+    const transferHashAlias = new Map<string, string>();
     const providerStatus: ActivityFeedResponse['providers'] = {
       operations: 'ok',
       encodes: 'ok',
@@ -216,7 +217,11 @@ export class ActivityAggregator {
         const torrents = await this.deps.qbtService.getTorrents('all', 'audiobooks');
         for (const torrent of torrents) {
           if (torrent.progress < 1) {
-            transfers.set(torrent.hash.toLowerCase(), this.mapTorrent(torrent));
+            const key = torrent.hash.toLowerCase();
+            transfers.set(key, this.mapTorrent(torrent));
+            for (const alias of torrentHashes(torrent)) {
+              transferHashAlias.set(alias, key);
+            }
           }
         }
       } catch (err: unknown) {
@@ -248,12 +253,13 @@ export class ActivityAggregator {
             needsAttention.push(item);
           } else if (item.category === 'in_progress') {
             const hash = acq.status === 'downloading' ? acq.torrentHash?.toLowerCase() : undefined;
-            const transfer = hash ? transfers.get(hash) : undefined;
-            if (hash && transfer) {
+            const transferKey = hash ? (transferHashAlias.get(hash) ?? hash) : undefined;
+            const transfer = transferKey ? transfers.get(transferKey) : undefined;
+            if (transferKey && transfer) {
               // Keep the most recent acquisition's identity and controls with
               // the live progress from its transfer. The database sorts by recency.
               if (transfer.entityType === 'torrent') {
-                transfers.set(hash, this.withLiveTransfer(item, transfer));
+                transfers.set(transferKey, this.withLiveTransfer(item, transfer));
               }
             } else {
               inProgress.push(item);
@@ -364,7 +370,7 @@ export class ActivityAggregator {
     if (this.deps.qbtService) {
       try {
         const snapshot = await this.deps.qbtService.getTorrents('all', 'audiobooks');
-        const match = snapshot.find((t) => t.hash.toLowerCase() === rawId.toLowerCase() || t.hash.toLowerCase() === id.toLowerCase());
+        const match = snapshot.find((t) => torrentMatchesHash(t, rawId) || torrentMatchesHash(t, id));
         if (match) {
           return {
             found: true,
@@ -384,7 +390,7 @@ export class ActivityAggregator {
       if (acq) {
         const item = this.mapAcquisition(acq);
         const hash = acq.torrentHash?.toLowerCase();
-        const transfer = hash ? torrents.find((torrent) => torrent.hash.toLowerCase() === hash) : undefined;
+        const transfer = hash ? torrents.find((torrent) => torrentMatchesHash(torrent, hash)) : undefined;
         if (acq.status === 'needs_confirmation') {
           item.subtitle = transfer ? 'Transfer found in qBittorrent' : 'Transfer unconfirmed. Check qBittorrent before requesting another copy.';
           if (transfer) item.error = undefined;

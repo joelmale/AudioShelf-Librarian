@@ -3,7 +3,7 @@ import path from "node:path";
 import type { CuratorDb } from "../../curator/core/db.js";
 import type { Acquisition, AcquisitionStatus } from "../../curator/core/types.js";
 import { AudiobookBayService } from "./audiobookbay.js";
-import { QBittorrentService, type QbitTorrent } from "./qbittorrent.js";
+import { QBittorrentService, torrentHashes, torrentMatchesHash, type QbitTorrent } from "./qbittorrent.js";
 import type { IngestJobItem, IngestStore } from "../ingestStore.js";
 import { COLLECTION_REVIEW_REASON } from "./audioLayout.js";
 import { completedBook, isPackParent, projectImportOutcome } from "./importListings.js";
@@ -158,6 +158,19 @@ export class AcquisitionService {
     }
   }
 
+  private findAcquisitionByTorrent(
+    torrentOrHash: Pick<QbitTorrent, "hash" | "infohash_v1" | "infohash_v2"> | string,
+  ): Acquisition | null {
+    if (typeof torrentOrHash === "string") {
+      return this.db.getAcquisitionByHash(torrentOrHash);
+    }
+    for (const hash of torrentHashes(torrentOrHash)) {
+      const match = this.db.getAcquisitionByHash(hash);
+      if (match) return match;
+    }
+    return null;
+  }
+
   reconcileTorrents(torrents: QbitTorrent[], now = Date.now()): void {
     const active = this.db.listAcquisitions({
       status: ["requested", "downloading", "seeding", "needs_confirmation"],
@@ -165,18 +178,24 @@ export class AcquisitionService {
 
     for (const acq of active) {
       if (!acq.torrentHash) continue;
-      const match = torrents.find(
-        (t) => t.hash.toLowerCase() === acq.torrentHash!.toLowerCase()
-      );
+      const match = torrents.find((t) => torrentMatchesHash(t, acq.torrentHash));
       if (match) {
+        const canonicalHash = match.hash.toLowerCase();
         const progress = Math.max(0, Math.min(100, Math.round(match.progress * 100)));
         const detail = match.dlspeed > 0
           ? `${(match.dlspeed / 1024 / 1024).toFixed(1)} MB/s`
           : match.state;
         const newStatus: AcquisitionStatus = match.progress >= 1 ? "seeding" : "downloading";
 
-        if (progress !== acq.progress || detail !== acq.detail || newStatus !== acq.status) {
+        if (
+          progress !== acq.progress
+          || detail !== acq.detail
+          || newStatus !== acq.status
+          || canonicalHash !== acq.torrentHash.toLowerCase()
+          || (match.name && match.name !== acq.torrentName)
+        ) {
           this.db.updateAcquisition(acq.id, {
+            torrentHash: canonicalHash,
             progress,
             detail,
             status: newStatus,
@@ -195,10 +214,12 @@ export class AcquisitionService {
   }
 
   onTorrentImported(inboxPath: string, torrent: QbitTorrent): void {
-    const acq = this.db.getAcquisitionByHash(torrent.hash);
+    const acq = this.findAcquisitionByTorrent(torrent);
     if (acq) {
       this.db.updateAcquisition(acq.id, {
         inboxPath,
+        torrentHash: torrent.hash.toLowerCase(),
+        torrentName: torrent.name || acq.torrentName,
         status: "importing",
         progress: 100,
         detail: "Imported into inbox, awaiting library staging",
@@ -253,12 +274,22 @@ export class AcquisitionService {
    * inbox folder already present). Recorded on the acquisition so the cause is
    * visible instead of the book sitting at 100% "in progress" with no reason.
    */
-  onImportBlocked(torrentHash: string, reason: string): void {
-    const acq = this.db.getAcquisitionByHash(torrentHash);
+  onImportBlocked(torrentOrHash: string | QbitTorrent, reason: string): void {
+    const acq = this.findAcquisitionByTorrent(torrentOrHash);
     if (!acq || !["requested", "downloading", "seeding", "needs_review"].includes(acq.status)) return;
     const detail = `Cannot import: ${reason}`;
-    if (acq.status === "needs_review" && acq.detail === detail) return;
-    this.db.updateAcquisition(acq.id, { status: "needs_review", detail, progress: 100 });
+    const canonicalHash = typeof torrentOrHash === "string" ? undefined : torrentOrHash.hash.toLowerCase();
+    const torrentName = typeof torrentOrHash === "string" ? undefined : (torrentOrHash.name || acq.torrentName);
+    const needsHashSync = canonicalHash !== undefined && canonicalHash !== acq.torrentHash?.toLowerCase();
+    const needsNameSync = torrentName !== undefined && torrentName !== acq.torrentName;
+    if (acq.status === "needs_review" && acq.detail === detail && !needsHashSync && !needsNameSync) return;
+    this.db.updateAcquisition(acq.id, {
+      status: "needs_review",
+      detail,
+      progress: 100,
+      ...(canonicalHash !== undefined ? { torrentHash: canonicalHash } : {}),
+      ...(torrentName !== undefined ? { torrentName } : {}),
+    });
   }
 
   /** Inbox processing threw before any ingest item could report an outcome. */

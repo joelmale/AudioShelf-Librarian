@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { SettingsStore } from "../../../config/settings.js";
-import { QBittorrentService } from "./qbittorrent.js";
+import { QBittorrentService, torrentHashes, torrentMatchesHash } from "./qbittorrent.js";
 
 describe("QBittorrentService live settings", () => {
   const directories: string[] = [];
@@ -55,5 +55,47 @@ describe("QBittorrentService live settings", () => {
     expect((requests[0].body as URLSearchParams).get("password")).toBe("old-pass");
     expect((requests[2].body as URLSearchParams).get("username")).toBe("new-user");
     expect((requests[2].body as URLSearchParams).get("password")).toBe("new-pass");
+  });
+});
+
+describe("qBittorrent hybrid infohash helpers", () => {
+  const V1 = "ff40c8897beec31bfc9fefbc78d1049e05654783";
+  const V2_FULL = "0acc127f08a08419951eb227bdf75d731a4d779d112233445566778899aabbcc";
+  const V2_TRUNC = V2_FULL.slice(0, 40);
+
+  it("collects deduplicated lowercase hashes across hash, infohash_v1, and full/truncated infohash_v2", () => {
+    expect(torrentHashes({ hash: `  ${V1.toUpperCase()}  ` })).toEqual([V1]);
+    expect(
+      torrentHashes({
+        hash: V2_TRUNC.toUpperCase(),
+        infohash_v1: ` ${V1.toUpperCase()} `,
+        infohash_v2: ` ${V2_FULL.toUpperCase()} `,
+      }),
+    ).toEqual([V2_TRUNC, V1, V2_FULL]);
+    expect(
+      torrentHashes({
+        hash: V1,
+        infohash_v1: "   ",
+        infohash_v2: "",
+      }),
+    ).toEqual([V1]);
+  });
+
+  it("matches hash, infohash_v1, full infohash_v2, and truncated infohash_v2 case-insensitively", () => {
+    const hybrid = {
+      hash: V2_TRUNC,
+      infohash_v1: V1,
+      infohash_v2: V2_FULL,
+    };
+
+    expect(torrentMatchesHash(hybrid, V2_TRUNC.toUpperCase())).toBe(true);
+    expect(torrentMatchesHash(hybrid, ` ${V1.toUpperCase()} `)).toBe(true);
+    expect(torrentMatchesHash(hybrid, V2_FULL.toUpperCase())).toBe(true);
+    expect(torrentMatchesHash(hybrid, V2_TRUNC)).toBe(true);
+    expect(torrentMatchesHash(hybrid, "0000000000000000000000000000000000000000")).toBe(false);
+    expect(torrentMatchesHash(hybrid, "")).toBe(false);
+    expect(torrentMatchesHash(hybrid, "   ")).toBe(false);
+    expect(torrentMatchesHash(hybrid, null)).toBe(false);
+    expect(torrentMatchesHash(hybrid, undefined)).toBe(false);
   });
 });

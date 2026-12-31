@@ -370,6 +370,64 @@ describe('Activity API & Aggregator', () => {
     expect((await fetch(`${baseUrl}/activity/entities/tor_abc123hash`)).status).toBe(200);
   });
 
+  it('deduplicates and resolves a downloading hybrid torrent matched by infohash_v1', async () => {
+    const v1 = 'ff40c8897beec31bfc9fefbc78d1049e05654783';
+    const v2Full = '0acc127f08a08419951eb227bdf75d731a4d779d112233445566778899aabbcc';
+    const v2Trunc = v2Full.slice(0, 40);
+    const hybridTorrent = {
+      hash: v2Trunc,
+      infohash_v1: v1,
+      infohash_v2: v2Full,
+      name: 'Bimbos of the Death Sun',
+      progress: 0.55,
+      state: 'downloading',
+      save_path: '/downloads',
+      eta: 180,
+      dlspeed: 2 * 1024 * 1024,
+      size: 85_000_000,
+    };
+    const acq = {
+      ...downloadingAcquisition(),
+      id: 'acq_hybrid',
+      editionTitle: 'Bimbos of the Death Sun',
+      torrentHash: v1,
+      progress: 0,
+    };
+    mockQbtService.getTorrents.mockResolvedValueOnce([hybridTorrent]);
+    vi.mocked(mockDb.listAcquisitions).mockReturnValue([acq]);
+    vi.mocked(mockDb.getAcquisition).mockImplementation((id) => id === acq.id ? acq : null);
+
+    const feed = await (await fetch(`${baseUrl}/activity/feed`)).json() as any;
+    expect(feed.inProgress).toContainEqual(expect.objectContaining({
+      id: 'acq_hybrid',
+      entityType: 'acquisition',
+      progress: expect.objectContaining({ percent: 55, eta: 180 }),
+    }));
+    expect(feed.inProgress).not.toContainEqual(expect.objectContaining({ id: `tor_${v2Trunc}` }));
+
+    mockQbtService.getTorrents.mockResolvedValueOnce([hybridTorrent]);
+    const acqDetail = await (await fetch(`${baseUrl}/activity/entities/acq_hybrid`)).json() as any;
+    expect(acqDetail).toMatchObject({
+      found: true,
+      entity: { id: 'acq_hybrid', progress: { percent: 55, eta: 180 } },
+      rawDetails: { id: 'acq_hybrid', torrent: { hash: v2Trunc, infohash_v1: v1 } },
+    });
+
+    mockQbtService.getTorrents.mockResolvedValueOnce([hybridTorrent]);
+    const v1Detail = await (await fetch(`${baseUrl}/activity/entities/tor_${v1}`)).json() as any;
+    expect(v1Detail).toMatchObject({
+      found: true,
+      entity: { id: `tor_${v2Trunc}`, entityType: 'torrent' },
+    });
+
+    mockQbtService.getTorrents.mockResolvedValueOnce([hybridTorrent]);
+    const v2Detail = await (await fetch(`${baseUrl}/activity/entities/tor_${v2Trunc}`)).json() as any;
+    expect(v2Detail).toMatchObject({
+      found: true,
+      entity: { id: `tor_${v2Trunc}`, entityType: 'torrent' },
+    });
+  });
+
   it('preserves recorded acquisition progress when the torrent service fails', async () => {
     vi.mocked(mockDb.listAcquisitions).mockReturnValue([downloadingAcquisition()]);
     mockQbtService.getTorrents.mockRejectedValueOnce(new Error('Connection refused to qBittorrent'));

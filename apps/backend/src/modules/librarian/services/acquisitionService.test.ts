@@ -452,4 +452,113 @@ describe("AcquisitionService", () => {
       expect(again.acquisition.id).not.toBe(first.acquisition.id);
     });
   });
+
+  describe("hybrid BitTorrent v1/v2 torrents", () => {
+    const V1 = "ff40c8897beec31bfc9fefbc78d1049e05654783";
+    const V2_FULL = "0acc127f08a08419951eb227bdf75d731a4d779d112233445566778899aabbcc";
+    const V2_TRUNC = V2_FULL.slice(0, 40);
+
+    const makeHybridTorrent = (overrides: Partial<QbitTorrent> = {}): QbitTorrent => ({
+      hash: V2_TRUNC,
+      infohash_v1: V1,
+      infohash_v2: V2_FULL,
+      name: "Bimbos of the Death Sun",
+      progress: 0.42,
+      state: "downloading",
+      save_path: "/downloads",
+      eta: 60,
+      dlspeed: 1.5 * 1024 * 1024,
+      size: 85_000_000,
+      ...overrides,
+    });
+
+    it("matches downloading hybrid torrent via infohash_v1 and canonicalizes torrentHash", async () => {
+      mockAbb.getMagnetLink = vi.fn().mockResolvedValue(
+        `magnet:?xt=urn:btih:${V1}&dn=Bimbos`,
+      );
+      const { acquisition } = await service.startAcquisition({
+        bookUrl: "https://audiobookbay.lu/abss/bimbos/",
+        editionTitle: "Bimbos of the Death Sun",
+      });
+
+      service.reconcileTorrents([makeHybridTorrent()]);
+
+      const updated = db.getAcquisition(acquisition.id);
+      expect(updated?.status).toBe("downloading");
+      expect(updated?.progress).toBe(42);
+      expect(updated?.detail).toBe("1.5 MB/s");
+      expect(updated?.torrentName).toBe("Bimbos of the Death Sun");
+      expect(updated?.torrentHash).toBe(V2_TRUNC);
+    });
+
+    it("correlates fast-completing hybrid torrent import and shelving without false missing-torrent review", async () => {
+      mockAbb.getMagnetLink = vi.fn().mockResolvedValue(
+        `magnet:?xt=urn:btih:${V1}&dn=Bimbos`,
+      );
+      const { acquisition } = await service.startAcquisition({
+        bookUrl: "https://audiobookbay.lu/abss/bimbos-fast/",
+        editionTitle: "Bimbos of the Death Sun",
+      });
+
+      const inboxPath = "/inbox/Bimbos of the Death Sun.m4b";
+      service.onTorrentImported(inboxPath, makeHybridTorrent({ progress: 1, state: "stalledUP", dlspeed: 0 }));
+
+      const importing = db.getAcquisition(acquisition.id);
+      expect(importing?.status).toBe("importing");
+      expect(importing?.inboxPath).toBe(inboxPath);
+      expect(importing?.torrentHash).toBe(V2_TRUNC);
+      expect(importing?.torrentName).toBe("Bimbos of the Death Sun");
+
+      service.onIngestItemUpdated({
+        id: "ing_bimbos",
+        jobId: "job_bimbos",
+        state: "complete",
+        action: {
+          action_type: "move",
+          source_path: inboxPath,
+          target_path: "/audiobooks/libraries/Main/Sharyn McCrumb/Bimbos of the Death Sun.m4b",
+          reason: "Organize into author structure",
+          executed: true,
+          success: true,
+          book: { title: "Bimbos of the Death Sun" },
+        } as OrganizationAction,
+        attempts: 1,
+        error: null,
+        absItemId: "abs_bimbos",
+        updatedAt: Date.now(),
+      });
+
+      const shelved = db.getAcquisition(acquisition.id);
+      expect(shelved?.status).toBe("shelved");
+      expect(shelved?.absItemId).toBe("abs_bimbos");
+
+      // Subsequent empty reconcile past MISSING_TORRENT_MS must not regress it.
+      service.reconcileTorrents([], Date.now() + 20 * 60 * 1000);
+      expect(db.getAcquisition(acquisition.id)?.status).toBe("shelved");
+    });
+
+    it("records blocked hybrid torrent via infohash_v1 and syncs canonical hash", async () => {
+      mockAbb.getMagnetLink = vi.fn().mockResolvedValue(
+        `magnet:?xt=urn:btih:${V1}&dn=Bimbos`,
+      );
+      const { acquisition } = await service.startAcquisition({
+        bookUrl: "https://audiobookbay.lu/abss/bimbos-blocked/",
+        editionTitle: "Bimbos of the Death Sun",
+      });
+
+      const hybrid = makeHybridTorrent({ progress: 1, state: "stalledUP", dlspeed: 0 });
+      service.onImportBlocked(hybrid, "Inbox destination already exists");
+
+      const blocked = db.getAcquisition(acquisition.id);
+      expect(blocked?.status).toBe("needs_review");
+      expect(blocked?.detail).toContain("Inbox destination already exists");
+      expect(blocked?.torrentHash).toBe(V2_TRUNC);
+      expect(blocked?.torrentName).toBe("Bimbos of the Death Sun");
+
+      // Repeat call with identical state should be a no-op.
+      const prevUpdatedAt = blocked?.updatedAt;
+      service.onImportBlocked(hybrid, "Inbox destination already exists");
+      expect(db.getAcquisition(acquisition.id)?.updatedAt).toBe(prevUpdatedAt);
+    });
+  });
 });

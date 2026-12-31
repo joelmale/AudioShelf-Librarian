@@ -3,7 +3,7 @@ import fs from "fs";
 import path from "path";
 import { randomUUID } from "node:crypto";
 import { errorCode, type PathMapping } from "@audioshelf/shared";
-import { QBittorrentService, type QbitTorrent } from "./qbittorrent.js";
+import { QBittorrentService, torrentHashes, type QbitTorrent } from "./qbittorrent.js";
 import { SettingsStore } from "../../../config/settings.js";
 
 export type TorrentImportResult =
@@ -180,15 +180,28 @@ export async function resolveTorrentSourcePath(
   };
 }
 
+function setHasAnyHash(set: ReadonlySet<string>, hashes: readonly string[]): boolean {
+  for (const h of hashes) {
+    if (set.has(h)) return true;
+  }
+  const normalizedTargets = new Set(hashes);
+  for (const entry of set) {
+    const normalized = entry.trim().toLowerCase();
+    if (normalized && normalizedTargets.has(normalized)) return true;
+  }
+  return false;
+}
+
 export function isTorrentEligible(
   torrent: QbitTorrent,
   knownImported: ReadonlySet<string>,
   onlyHashes?: ReadonlySet<string>,
   force = false,
 ): boolean {
+  const hashes = torrentHashes(torrent);
   return torrent.progress >= 1
-    && (!onlyHashes || onlyHashes.has(torrent.hash))
-    && (force || !knownImported.has(torrent.hash));
+    && (!onlyHashes || setHasAnyHash(onlyHashes, hashes))
+    && (force || !setHasAnyHash(knownImported, hashes));
 }
 
 /** Prefix of an in-progress copy; the inbox poller skips dot-entries. */

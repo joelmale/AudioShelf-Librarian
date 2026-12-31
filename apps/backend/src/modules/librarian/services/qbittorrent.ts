@@ -33,6 +33,8 @@ export function describeResponseBody(body: string): string {
 
 export interface QbitTorrent {
   hash: string;
+  infohash_v1?: string;
+  infohash_v2?: string;
   name: string;
   progress: number;
   state: string; // 'downloading', 'stalledDL', 'metaDL', 'error', 'pausedUP', etc.
@@ -42,6 +44,39 @@ export interface QbitTorrent {
   dlspeed: number;
   size: number;
   category?: string;
+}
+
+/**
+ * Returns every normalized info-hash alias for a qBittorrent torrent in
+ * priority order so BitTorrent v1/v2 hybrid torrents match magnets submitted
+ * with a v1 `btih` hash even after qBittorrent promotes `hash` to the
+ * truncated 40-char v2 hash.
+ */
+export function torrentHashes(
+  torrent: Pick<QbitTorrent, "hash" | "infohash_v1" | "infohash_v2">,
+): string[] {
+  const seen = new Set<string>();
+  const add = (value: string | undefined): void => {
+    const normalized = value?.trim().toLowerCase();
+    if (normalized) seen.add(normalized);
+  };
+  add(torrent.hash);
+  add(torrent.infohash_v1);
+  const v2 = torrent.infohash_v2?.trim().toLowerCase();
+  if (v2) {
+    seen.add(v2);
+    if (v2.length > 40) seen.add(v2.slice(0, 40));
+  }
+  return Array.from(seen);
+}
+
+export function torrentMatchesHash(
+  torrent: Pick<QbitTorrent, "hash" | "infohash_v1" | "infohash_v2">,
+  hash: string | null | undefined,
+): boolean {
+  const normalized = hash?.trim().toLowerCase();
+  if (!normalized) return false;
+  return torrentHashes(torrent).includes(normalized);
 }
 
 export interface QbitTorrentFile {

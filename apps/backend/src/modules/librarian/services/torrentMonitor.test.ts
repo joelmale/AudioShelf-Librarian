@@ -53,6 +53,19 @@ describe("isTorrentEligible", () => {
     expect(isTorrentEligible(torrent, new Set(["abc"]), new Set(["abc"]))).toBe(false);
     expect(isTorrentEligible(torrent, new Set(["abc"]), new Set(["abc"]), true)).toBe(true);
   });
+
+  it("matches hybrid torrent aliases in onlyHashes and knownImported case-insensitively", () => {
+    const hybrid = {
+      hash: "0acc127f08a08419951eb227bdf75d731a4d779d",
+      infohash_v1: "ff40c8897beec31bfc9fefbc78d1049e05654783",
+      infohash_v2: "0acc127f08a08419951eb227bdf75d731a4d779d112233445566778899aabbcc",
+      progress: 1,
+    } as any;
+
+    expect(isTorrentEligible(hybrid, new Set(), new Set([hybrid.infohash_v1.toUpperCase()]))).toBe(true);
+    expect(isTorrentEligible(hybrid, new Set([hybrid.infohash_v1.toUpperCase()]), new Set([hybrid.hash]))).toBe(false);
+    expect(isTorrentEligible(hybrid, new Set([hybrid.infohash_v1]), new Set([hybrid.infohash_v1]), true)).toBe(true);
+  });
 });
 
 describe("applyPathMapping", () => {

@@ -1285,7 +1285,7 @@ Respond strictly using this JSON schema:
     await processInboxItem(inboxPath, torrent.name);
   }, (torrent, reason) => {
     if (curatorDb || dependencies.acquisitionService) {
-      getAcquisitionService().onImportBlocked(torrent.hash, reason);
+      getAcquisitionService().onImportBlocked(torrent, reason);
     }
   }, () => archiveActive);
 
