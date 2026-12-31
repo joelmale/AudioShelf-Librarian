@@ -1,6 +1,6 @@
 # AudioShelf Librarian recommendation engine
 
-## Progress and handoff — 2026-12-29
+## Progress and handoff — 2026-12-31
 
 **The listener portal, personal library picks and Scout are live on Dockhand.** The first milestone still needs a test with two real Audiobookshelf (ABS) accounts. We have verified the deployment and tested account isolation with simulated users. We still need human judgments to decide whether personalization improves the results.
 
@@ -11,7 +11,7 @@
 | 2. Feedback on library picks | Deployed | [Listener feedback](https://github.com/joelmale/AudioShelf-Librarian/commit/cdf06d13efae4194feb8d56be6d532b69622c5cb) ties votes on For you picks to the displayed rank and score. Explicit votes outweigh playback. Bookmarks are independent. |
 | 2. Personalized external discovery | Deployed for keyword search | [Listener Scout](abs-listener-profiles.md#listener-scout) reranks Apple Books matches locally. Listeners can hide and restore titles. Scout filters out titles once they appear in the listener’s library. See the vote handoff below. |
 | 2. Scout votes on imported titles | Deployed | [Vote handoff](abs-listener-profiles.md#when-a-scout-title-joins-your-library) applies to unique visible matches. Two-account verification on a live server is pending. |
-| 3. Natural-language requests and audiobook ranking | Describe, narrators and series on main, edition filters on the feature branch | Local English interpretation supports mood and topic preferences, genre hints from references, required authors, runtime, listed-genre exclusions and three refinements. [Narrators and series](abs-listener-profiles.md#narrators-and-series) use the visible library. [Language and abridgement filters](abs-listener-profiles.md#language-and-abridgement) use ABS metadata and explicit edition labels. Scout still needs external narrator and series evidence. |
+| 3. Natural-language requests and audiobook ranking | Describe, narrator preferences, series picks and edition filters on main | Local English interpretation supports mood and topic preferences, genre hints from references, required authors, runtime, listed-genre exclusions and three refinements. [Narrators and series](abs-listener-profiles.md#narrators-and-series) use the visible library. [Language and abridgement filters](abs-listener-profiles.md#language-and-abridgement) use ABS metadata and explicit edition labels. Scout still needs external narrator and series evidence. |
 | Private Desk conversations and scheduled sync | Planned | Keep scheduled imports opt-in. Validate account isolation before enabling background sync or tuning ranking weights. |
 
 **Next priority** — Run the [two-account checks](#first-release-test) and record pass or fail for each. The offline evaluation framework is ready. [The query template](../scripts/fixtures/retrieval-acceptance-queries.v1.json) now maps all ten Phase 4 cases, `npm run eval:ranking:synthetic` reproduces a deterministic offline 7-config comparison, and [the human worksheet](ranking-human-evaluation-worksheet.md) awaits real-library judgments. Keep private data out of Git.
@@ -67,6 +67,7 @@ The [listener API tests](../apps/backend/src/modules/curator/api/listener.test.t
 - [ ] **Scout feedback** — Search the same keywords on both accounts. Hide a shared result on A and repeat the search. Check B can still see it. Restore it on A through My Scout votes. Use a fixed candidate pool for exact rank comparisons.
 - [ ] **Imported votes** — Like a Scout result on A and hide it on B. Once it appears in both libraries, sync twice and check that A gets one like and B gets no pick. Clear A’s vote in Library, then remove B’s vote from Scout. Confirm each change affects only its owner.
 - [ ] **Narrator and series picks** — Set different narrator preferences on the two accounts. Finish volume one only on A. Verify A sees the eligible next edition and B starts at volume one. Exclude A’s narrator and confirm the shelf uses another eligible edition or waits. Revoke access to the finished volume and check the continuation disappears.
+- [ ] **Language and abridgement** — After a catalog sync, compare a known translation, an unabridged edition and a title with missing metadata against ABS. Save different filters on A and B. Verify only confirmed matches qualify for each selected field. Check that a temporary Scout search leaves both profiles unchanged.
 - [ ] **Access changes** — Check a restricted library item stays out of the other account’s shelf and profile. Confirm the server rejects direct attempts to use another account’s history, saved choices or list IDs. Revoke access and try a stale action. Switch accounts in one browser and check the previous shelf clears. Confirm a disabled account loses access.
 - [ ] **Operator boundary** — Check that ordinary listeners cannot access management, event sockets or MCP. Verify authenticated operator access in a separately configured administrator session.
 

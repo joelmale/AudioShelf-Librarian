@@ -1,6 +1,6 @@
 # Current agent checkpoint
 
-## Listener recommendations — 2026-12-30
+## Listener recommendations — 2026-12-31
 
 Dockhand was healthy at `c62d599` with private listener shelves, Scout vote
 carryover and genre normalization. The [two-account checks](AudioShelf-recommendation-review.md#first-release-test)
@@ -11,9 +11,9 @@ pending. Shared retrieval weights are unchanged.
 
 [Describe mode](abs-listener-profiles.md#listener-scout) and [narrator and series
 recommendations](abs-listener-profiles.md#narrators-and-series) are on main at
-`27fde1c`. CI, SAST, DAST and image publication passed. The local
-`codex/listener-language-abridgement` branch adds [language and abridgement
-filters](abs-listener-profiles.md#language-and-abridgement). Verify catalog
+`27fde1c`. CI, SAST, DAST and image publication passed. [Language and abridgement
+filters](abs-listener-profiles.md#language-and-abridgement) joined main at
+`c87944f` alongside Scout Top Charts. Verify catalog
 coverage after the next ABS catalog sync and check two real listeners after rollout.
 
 ## Narrated collection intake — 2026-12-14
