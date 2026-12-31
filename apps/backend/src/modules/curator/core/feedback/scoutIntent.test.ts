@@ -80,3 +80,19 @@ describe('listener Scout descriptions', () => {
       expect(interpretScout([{ query }])).toHaveProperty('clarification');
     });
 });
+
+it('retains narrator and series requirements across refinements without adding a narrator to search terms', async () => {
+  const request = plan('Read by Robin Miles', [{ query: 'Next in the Harbor series' }]);
+  const search = vi.fn().mockResolvedValue([]);
+  const result = await discoverScout(request, search);
+  expect(search.mock.calls).toEqual([['Harbor']]);
+  expect(result.interpretation).toEqual(['Narrated by Robin Miles', 'Next in Harbor']);
+  expect(plan('A mystery narrated by Alex Reed, under 8 hours')).toMatchObject({
+    topic: 'mystery', narrator: 'Alex Reed', maxHours: 8,
+  });
+  for (const query of ['fantasy not read by Robin Miles', 'fantasy narrated by Alice or Bob', 'fantasy narrated by']) {
+    expect(interpretScout([{ query }])).toHaveProperty('clarification');
+  }
+  expect(interpretScout([{ query: 'Mystery narrated by Robin Miles' }, { query: 'read by Alice Smith' }]))
+    .toHaveProperty('clarification');
+});

@@ -177,6 +177,7 @@ function ProfileDetails({ shelf }: { shelf: Shelf }) {
 }
 
 type ScoutBook = Edition & {
+  narrators?: string[]; series?: string; seriesSequence?: number;
   providerId: number; title: string; author: string; genre: string | null;
   durationSeconds: number | null; reason: string; verdict: Book['verdict'];
 };
@@ -421,7 +422,7 @@ function Scout({ binding, denied, forget, languages }: {
           </div>
           {mode === 'describe' && <small>{canRefine ? 'Try “Make it lighter, still no horror” to refine the current search.'
             : turns.length ? 'Start a new search to use a different description.'
-            : 'Try “A beachy detective novel” or “By John Grisham, under ten hours.”'}</small>}
+            : 'Try “Fantasy narrated by Robin Miles” or “Next in the Harbor series”.'}</small>}
           <div className="ls-tools">
             <button type="button" onClick={() => submit('scout/history', {})}>My Scout votes</button>
             <small>Many titles have no runtime and drop out when you set a time limit.</small>
@@ -511,6 +512,7 @@ function Scout({ binding, denied, forget, languages }: {
           </button>
         </article>)}</div>
     </section>}
+    {list && <p><small>Scout checks up to 12 Apple Books pages for credits. Missing credits can limit narrator and series matches.</small></p>}
     {!!list?.interpretation?.length && <section className="ls-scout-interpretation" aria-label="How Scout interpreted your request">
       <h2>Search interpretation</h2>
       <ul>{list.interpretation.map((item, index) => <li key={index}>{item}</li>)}</ul>
@@ -524,6 +526,8 @@ function Scout({ binding, denied, forget, languages }: {
         <small>{book.reason}</small>
         <h2>{book.title}</h2><p>{book.author}</p>
         <small>{[book.genre, book.durationSeconds && Math.ceil(book.durationSeconds / 60) + ' min'].filter(Boolean).join(' · ')}</small>
+        {!!book.narrators?.length && <small>Narrated by {book.narrators.join(', ')}</small>}
+        {book.series && <small>{book.series} · Book {book.seriesSequence}</small>}
         {editionDescription(book) && <small>{editionDescription(book)}</small>}
         <div className="ls-tools">
           {(['accepted', 'rejected'] as const).map(value => {

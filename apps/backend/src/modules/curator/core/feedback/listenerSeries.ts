@@ -6,6 +6,14 @@ type Volume = Pick<Book, 'id' | 'title' | 'author' | 'series' | 'seriesSequence'
 export const normalizedCredit = (name: string) =>
   name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
 
+// Only an explicit terminal "Title: Series, Book N" can supply a Scout
+// position when Apple has no series relationship.
+export function seriesSuffix(title: string) {
+  const match = parseEditionTitle(title).title.match(/^(.+):\s+([^:,]{1,200}),\s+Book ([1-9]\d{0,4})$/i);
+  if (!match || !match[1]!.trim() || !match[2]!.trim()) return null;
+  return { title: match[1]!.trim(), series: match[2]!.trim(), seriesSequence: Number(match[3]) };
+}
+
 function workTitle(title: string) {
   return normalizedCredit(parseEditionTitle(title).title);
 }

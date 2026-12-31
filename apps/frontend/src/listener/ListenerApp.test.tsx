@@ -35,7 +35,8 @@ async function render() {
 
 it('searches Scout explicitly, renders the ranking reason and binds a vote and undo to the result', async () => {
   const result = { slateId: 'external', results: [{ providerId: 37, title: 'Harbor', author: 'Bay',
-    durationSeconds: 3600, genre: 'Mystery', verdict: null, reason: 'Favorite author' }] };
+    durationSeconds: 3600, genre: 'Mystery', narrators: ['Ada Voice', 'Jo Read'], series: 'Bay', seriesSequence: 2,
+    verdict: null, reason: 'Favorite author' }] };
   const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
     .mockResolvedValueOnce(new Response(null, { status: 204 }))
     .mockResolvedValueOnce(Response.json(result))
@@ -53,6 +54,8 @@ it('searches Scout explicitly, renders the ranking reason and binds a vote and u
   expect(JSON.parse(String(mock.mock.calls[2]![1]!.body))).toEqual({ query: 'mystery', maxHours: 8 });
   expect(element.textContent).toContain('Favorite author');
   expect(element.textContent).toContain('60 min');
+  expect(element.textContent).toContain('Narrated by Ada Voice, Jo Read');
+  expect(element.textContent).toContain('Bay · Book 2');
   const down = element.querySelector<HTMLButtonElement>('button[aria-label^="Hide from future"]')!;
   for (const [i, verdict] of (['rejected', null] as const).entries()) {
     await act(async () => down.click());

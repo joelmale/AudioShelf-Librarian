@@ -23,6 +23,7 @@ import {
   createListenerChartsProvider,
   type ChartFeedFetcher,
 } from '../core/feedback/listenerCharts.js';
+import { createScoutMetadata } from '../core/scoutAppleMetadata.js';
 import { searchScoutCatalog } from '../core/externalAudiobookLookup.js';
 import { ABSAuthError } from '../core/errors.js';
 import { SettingsStore } from '../../../config/settings.js';
@@ -45,6 +46,7 @@ export function listenerRouter(
   const sessions = sharedSessions ?? new ListenerSessions(server, request);
   // One outstanding review per login. Session expiry or logout drops its key.
   const previews = new WeakMap<object, { id: string; digest: string; expires: number }>();
+  const enrichScout = createScoutMetadata(request);
   const chartsProvider = createListenerChartsProvider({
     db,
     fetchFeeds: chartOptions?.fetchCharts,
@@ -127,6 +129,8 @@ export function listenerRouter(
       res.sendStatus(503);
       return;
     }
+    catalog = await enrichScout(catalog);
+    sessions.check(id, binding);
     const visible = await client.visibleBookIds();
     sessions.check(id, binding);
     const books = db.getAllBooks().filter(book => visible.has(book.id));

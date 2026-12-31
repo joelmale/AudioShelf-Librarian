@@ -69,11 +69,14 @@ const verifierConstraintsSchema = z.object({
   maxDurationHours: z.number().positive().max(100).nullable().optional(),
 });
 
-async function readBoundedJson(response: Response, maxResponseBytes: number): Promise<unknown> {
+export async function readBoundedText(response: Response, maxResponseBytes: number): Promise<string | null> {
   const contentLength = response.headers.get('content-length');
   if (contentLength !== null) {
     const declared = Number(contentLength);
-    if (!Number.isFinite(declared) || declared < 0 || declared > maxResponseBytes) return null;
+    if (!Number.isFinite(declared) || declared < 0 || declared > maxResponseBytes) {
+      await response.body?.cancel();
+      return null;
+    }
   }
   if (!response.body) return null;
 
@@ -96,7 +99,12 @@ async function readBoundedJson(response: Response, maxResponseBytes: number): Pr
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  return new TextDecoder().decode(bytes);
+}
+
+async function readBoundedJson(response: Response, maxResponseBytes: number): Promise<unknown> {
+  const body = await readBoundedText(response, maxResponseBytes);
+  return body === null ? null : JSON.parse(body) as unknown;
 }
 
 const scoutItem = z.object({
@@ -107,9 +115,14 @@ const scoutItem = z.object({
   primaryGenreName: z.string().trim().min(1).max(200).optional(),
   trackTimeMillis: z.number().positive().finite().optional(),
   collectionExplicitness: z.enum(['notExplicit', 'cleaned']),
+  collectionViewUrl: z.string().max(2048).optional().catch(undefined),
 });
 
 export interface ScoutBook extends Edition {
+  appleDetail?: { url: string; name: string };
+  narrators?: string[];
+  series?: string;
+  seriesSequence?: number;
   providerId: number;
   title: string;
   author: string;
@@ -135,6 +148,7 @@ export async function searchScoutCatalog(query: string, request: typeof fetch): 
     const title = cleanEditionMarker(item.collectionName);
     if (title) books.push({
       ...editionEvidence(item.collectionName),
+      ...(item.collectionViewUrl && { appleDetail: { url: item.collectionViewUrl, name: item.collectionName } }),
       title, providerId: item.collectionId, author: item.artistName,
       genre: item.primaryGenreName ?? null,
       durationSeconds: item.trackTimeMillis ? item.trackTimeMillis / 1000 : null,

@@ -7,6 +7,8 @@ export interface ScoutTurn extends Edition { query: string; maxHours?: number }
 export interface ScoutIntent extends Edition {
   topic: string;
   author?: string;
+  narrator?: string;
+  nextSeries?: string;
   reference?: string;
   excluded: string[];
   maxHours?: number;
@@ -50,9 +52,6 @@ export function interpretScout(turns: readonly ScoutTurn[]): ScoutIntent | Clari
     text = text.replace(/^i(?:'d|’d| would) like\s+/i, '')
       .replace(/\b(?:by|near|at) the (?:sea|beach|coast)\b/gi, 'coastal')
       .replace(/\b(?:written by|authored by)\b/gi, 'by');
-    if (/\b(?:narrat\w*|read by|standalone|series|volume)\b/i.test(text)) {
-      return { clarification: 'For narrators or series order, try Library or Next in series.' };
-    }
     text = text.replace(/\b(?:i )?(?:(?:do not|don['’]t) (?:want|include|give me)|excluding|anything but|other than|apart from|but not|nothing|skip|except for|free of|leave out|steer clear of)\s+/gi, 'no ');
     const languages = new Set([plan.language, turn.language].filter(Boolean));
     const formats = new Set([plan.abridged, turn.abridged].filter(value => value != null));
@@ -86,6 +85,28 @@ export function interpretScout(turns: readonly ScoutTurn[]): ScoutIntent | Clari
     }
     if (/\b(?:hours?|hrs?|minutes?|mins?|under|at least|at most|shorter than|longer than)\b|\d(?:h|m)\b/i.test(text)) {
       return { clarification: timeHelp };
+    }
+
+    // Narrator names are local constraints, never author or topic terms.
+    const narrator = text.match(/\b(?:narrated|read) by ([\p{L}\p{M} .’'-]+?)(?=\s*(?:[,;!?]|$))/iu);
+    if (narrator) {
+      const value = narrator[1]!.trim().replace(/\.$/, '');
+      const before = text.slice(0, narrator.index).trim();
+      if (!/\p{L}/u.test(value) || /\b(?:and|or|but|no|not|by|without|except|avoid|exclude)\b/i.test(value) ||
+          /\b(?:no|not|without|except|avoid|exclude|never|nor|or)\b[^,;!?]*$/i.test(before) ||
+          (plan.narrator && !same(plan.narrator, value))) {
+        return { clarification: 'Please name one required narrator after “narrated by”.' };
+      }
+      plan.narrator = value;
+      text = text.replace(narrator[0], ',');
+    }
+    const next = text.match(/^next in (?:the )?([^,;!?]+?) series[.,!?\s]*$/i);
+    if (next && (!plan.nextSeries || same(plan.nextSeries, next[1]!))) {
+      plan.nextSeries = next[1]!.trim();
+      text = '';
+    }
+    if (/\b(?:narrat\w*|read by|standalone|series|volume)\b/i.test(text)) {
+      return { clarification: 'Try “Mystery narrated by Robin Miles” or “Next in the Harbor series”.' };
     }
 
     // Split clauses before extracting a name so a later exclusion cannot
@@ -136,7 +157,7 @@ export function interpretScout(turns: readonly ScoutTurn[]): ScoutIntent | Clari
     }
     if (terms.length) plan.topic = terms.join(' ');
   }
-  if (!plan.topic && !plan.author && !plan.reference && !plan.mood && !plan.coastal) {
+  if (!plan.topic && !plan.nextSeries && !plan.author && !plan.reference && !plan.mood && !plan.coastal) {
     return { clarification: 'What kind of audiobook would you like? Add a topic, author or style reference.' };
   }
   return plan;
@@ -145,6 +166,8 @@ export function interpretScout(turns: readonly ScoutTurn[]): ScoutIntent | Clari
 const same = (a: string, b: string) => a.normalize('NFC').trim().toLowerCase() === b.normalize('NFC').trim().toLowerCase();
 
 export function fitsScoutIntent(book: ScoutBook, intent: ScoutIntent): boolean {
+  if (intent.narrator && !book.narrators?.some(name => same(name, intent.narrator!))) return false;
+  if (intent.nextSeries && (!book.series || !same(book.series, intent.nextSeries))) return false;
   if (intent.author && !same(book.author, intent.author)) return false;
   if (intent.strict && intent.maxHours !== undefined &&
       (book.durationSeconds === null || book.durationSeconds >= intent.maxHours * 3600)) return false;
@@ -174,7 +197,7 @@ export async function discoverScout(plan: ScoutIntent, search: (terms: string) =
     interpretation.push(referenceGenre ? 'Genre reference from ' + reference + ' · ' + referenceGenre
       : 'No verified genre for ' + reference + '. Using your other terms.');
   }
-  const broad = plan.author || topic || referenceGenre || hints;
+  const broad = plan.nextSeries || plan.author || topic || referenceGenre || hints;
   const specific = [hints, topic || plan.author].filter(Boolean).join(' ');
   if (!plan.reference && hints && specific !== broad) focused = await search(specific);
   const general = await search(broad);
@@ -187,6 +210,8 @@ export async function discoverScout(plan: ScoutIntent, search: (terms: string) =
       catalog.push(book);
     }
   }
+  if (plan.narrator) interpretation.push('Narrated by ' + plan.narrator);
+  if (plan.nextSeries) interpretation.push('Next in ' + plan.nextSeries);
   if (plan.language) interpretation.push('Language · ' + plan.language);
   if (plan.abridged != null) interpretation.push(plan.abridged ? 'Abridged' : 'Unabridged');
   if (topic) interpretation.push('Topic · ' + topic);

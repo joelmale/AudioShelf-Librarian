@@ -16,10 +16,14 @@ filters](abs-listener-profiles.md#language-and-abridgement) joined main at
 `c87944f` alongside Scout Top Charts. Verify catalog
 coverage after the next ABS catalog sync and check two real listeners after rollout.
 
-The local `codex/listener-history-preview` branch adds [review before import](abs-listener-profiles.md#listening-history-preview).
+[Review before import](abs-listener-profiles.md#listening-history-preview) is on main at
+`ee15e0f`. CI, SAST, DAST and image publication passed.
 At `233186d`, two real ABS accounts passed local API checks for cancellation, stale
 confirmation, repeat imports, library visibility and isolated choices after re-login.
 Temporary progress was cleared. Verify the portal after rollout.
+
+The local `codex/scout-narrator-series` branch adds [Scout narrator and series credits](abs-listener-profiles.md#scout-narrator-and-series-credits).
+Verify credit coverage and series matches on the deployed portal after rollout.
 
 ## Narrated collection intake — 2026-12-14
 

@@ -63,8 +63,10 @@ export class ScoutStore {
     })();
     return {
       slateId: slate,
-      results: picks.map(({ providerId, title, author, genre, durationSeconds, language, abridged, reason, verdict }) =>
-        ({ providerId, title, author, genre, durationSeconds, language, abridged, reason, verdict })),
+      results: picks.map(({ providerId, title, author, genre, durationSeconds, language, abridged,
+        narrators, series, seriesSequence, reason, verdict }) =>
+        ({ providerId, title, author, genre, durationSeconds, language, abridged,
+          narrators, series, seriesSequence, reason, verdict })),
     };
   }
 

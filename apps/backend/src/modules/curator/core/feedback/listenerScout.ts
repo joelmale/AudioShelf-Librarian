@@ -10,6 +10,7 @@ import {
   matchesAnyGenre,
 } from './genreMatching.js';
 import type { ListenerStore } from './listenerStore.js';
+import { listenerSeries, normalizedCredit, seriesSuffix } from './listenerSeries.js';
 import { deriveImplicitSignal } from './listeningSignals.js';
 import { fitsScoutIntent, type ScoutIntent } from './scoutIntent.js';
 import type { ScoutVote } from './scoutStore.js';
@@ -119,14 +120,55 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
     learn(vote.author, vote.genre ? [vote.genre] : [], vote.verdict === 'accepted' ? 1 : -1);
   }
 
+  const narrators = new Set(preferences.narrators?.map(normalizedCredit));
+  const avoidNarrators = new Set(preferences.avoidNarrators?.map(normalizedCredit));
+  const seriesTitle = (book: Book | ScoutBook) => {
+    const suffix = seriesSuffix(book.title);
+    return suffix && book.series && normalizedCredit(suffix.series) === normalizedCredit(book.series)
+      && suffix.seriesSequence === book.seriesSequence ? suffix.title : book.title;
+  };
+  // Keep IDs separate. A different title at the same position creates an
+  // ambiguous slot, never proof that this listener owns the external title.
+  const external = catalog.filter(book => book.series).map(book => ({
+    id: 'apple:' + book.providerId, title: seriesTitle(book), author: book.author,
+    series: book.series!, seriesSequence: book.seriesSequence ?? null,
+  }));
+  const library = external.length ? books.filter(b => b.series).map(b => ({
+    id: 'library:' + b.id, title: seriesTitle(b), author: b.author,
+    series: b.series, seriesSequence: b.seriesSequence,
+  })) : [];
+  const series = listenerSeries([...library, ...external],
+    new Set(progress.filter(p => p.isFinished).map(p => 'library:' + p.bookId)),
+    new Set(state.votes.filter(v => v.verdict === 'rejected').map(v => 'library:' + v.bookId)), true);
+  const ownedEditions = new Set(library.map(b => series.editions.get(b.id)).filter(Boolean));
+
+  // Preserve legacy vote keys. When both recordings are in the current
+  // catalog we can also honor a hide across a verified series subtitle.
+  const hiddenEditions = new Set<string>();
+  for (const book of catalog) {
+    const edition = series.editions.get('apple:' + book.providerId);
+    if (!edition) continue;
+    const work = workKey(book.title, book.author);
+    if (votes.some(v => v.verdict === 'rejected' && (v.providerId === book.providerId || v.work === work))) {
+      hiddenEditions.add(edition);
+    }
+  }
+
   const seen = new Set<number>();
-  const works = new Set<string>();
   const picks: ScoutPick[] = [];
   for (const [index, book] of catalog.entries()) {
     const { providerId, title, author, genre, durationSeconds } = book;
     const work = workKey(title, author);
     if (!work || owned.has(work) || unknownAuthors.has(normalizeForMatching(title))) continue;
-    if (seen.has(providerId) || works.has(work)) continue;
+    const edition = series.editions.get('apple:' + providerId);
+    if (seen.has(providerId) || (edition && (ownedEditions.has(edition) || hiddenEditions.has(edition)))) continue;
+    if (book.narrators?.some(name => avoidNarrators.has(normalizedCredit(name)))) continue;
+    const narrator = book.narrators?.find(name => narrators.has(normalizedCredit(name)));
+    const next = series.next.has('apple:' + providerId);
+    // Keyword lookups can intentionally target a later volume. Describe
+    // recommendations honor the same series boundaries as For you.
+    if (intent && series.withheld.has('apple:' + providerId)) continue;
+    if (intent?.nextSeries && !next) continue;
     if (!matchesEdition(book, filters)) continue;
     if (intent && !fitsScoutIntent(book, intent)) continue;
     if (maxHours !== undefined && (durationSeconds === null || durationSeconds > maxHours * 3600)) continue;
@@ -134,7 +176,6 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
     const matches = votes.filter(v => v.providerId === providerId || v.work === work);
     if (matches.some(v => v.verdict === 'rejected')) continue;
     seen.add(providerId);
-    works.add(work);
 
     const name = term(author);
     const favorite = authors.has(name);
@@ -151,13 +192,24 @@ export function rankScout(catalog: ScoutBook[], books: Book[], state: ReturnType
     const titleWords = new Set(title.toLowerCase().split(/[^\p{L}\p{N}]+/u));
     const titleMatch = hints.some(word => titleWords.has(word));
     const score = 1 - index / 40 + (genreMatch ? 0.2 : 0) + (titleMatch ? 0.15 : 0) + (favorite ? 0.25 : 0) + (preferred ? 0.2 : 0)
-      + (liked ? 0.2 : 0) + byAuthor * 0.15 + byGenre * 0.075 + (familiar ? 0.04 : 0);
+      + (liked ? 0.2 : 0) + byAuthor * 0.15 + byGenre * 0.075 + (familiar ? 0.04 : 0)
+      + (narrator ? 0.25 : 0) + (next ? 0.2 : 0);
     const reason = genreMatch ? 'Genre match · ' + genre : titleMatch ? 'Title matches your request'
       : favorite ? 'Favorite author' : preferred ? 'Matches ' + genre
       : liked ? 'You liked this on Scout' : byAuthor > 0 ? 'You liked this author'
       : byGenre > 0 ? 'You liked books in ' + genre : familiar ? 'You listened to this author'
       : 'Catalog match';
-    picks.push({ ...book, work, score, reason, verdict: liked ? 'accepted' : null });
+    const credits = [next && 'Next in ' + book.series, narrator && 'Favorite narrator · ' + narrator].filter(Boolean);
+    picks.push({ ...book, work, score, reason: credits.join(' · ') || reason, verdict: liked ? 'accepted' : null });
   }
-  return picks.sort((a, b) => b.score - a.score).slice(0, 12);
+  // Select the best eligible performance before collapsing editions.
+  const works = new Set<string>();
+  const editions = new Set<string>();
+  return picks.sort((a, b) => b.score - a.score).filter(pick => {
+    const edition = series.editions.get('apple:' + pick.providerId);
+    if (works.has(pick.work) || (edition && editions.has(edition))) return false;
+    if (edition) editions.add(edition);
+    works.add(pick.work);
+    return true;
+  }).slice(0, 12);
 }

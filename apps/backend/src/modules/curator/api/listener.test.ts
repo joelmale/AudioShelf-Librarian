@@ -31,9 +31,14 @@ async function setup() {
   const tokens = (id: string, suffix = '') => Response.json({ user: {
     id, accessToken: 'access-' + id + suffix, refreshToken: 'refresh-' + id,
   } });
-  const catalog = { results: [] as unknown[], calls: [] as { url: URL; init?: RequestInit }[] };
+  const catalog = { pages: new Map<string, string>(), results: [] as unknown[], calls: [] as { url: URL; init?: RequestInit }[] };
   const upstream = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
+    if (new URL(String(url)).origin === 'https://books.apple.com') {
+      const data = catalog.pages.get(path);
+      if (!data) return new Response(null, { status: 404 });
+      return new Response('<script id="shoebox-media-api-cache-amp-books">' + data + '</script>');
+    }
     if (path === '/search') {
       catalog.calls.push({ url: new URL(String(url)), init });
       return Response.json({ results: catalog.results });
@@ -994,4 +999,79 @@ it('checks permissions after fetching sessions and rejects expired confirmations
     clock.mockRestore();
   }
   expect((await (await post('open', a.key)).json()).syncedAt).toBeNull();
+});
+
+it('uses verified narrator preferences before collapsing editions and keeps Describe constraints local', async () => {
+  const { catalog, login, post } = await setup();
+  const a = await login('a');
+  const b = await login('b');
+  const edition = (id: number, title: string, narrator: string) => {
+    const path = '/us/audiobook/sea/id' + id;
+    catalog.pages.set(path, JSON.stringify({ product: JSON.stringify({ d: [{
+      type: 'audio-books', id: String(id), attributes: { name: title, artistName: 'Bay', narrator },
+    }] }) }));
+    return { ...item(id, title, 'Bay'), collectionViewUrl: 'https://books.apple.com' + path };
+  };
+  catalog.results = [edition(1, 'Dunes', 'Alex Reed'), edition(2, 'Sea', 'Taylor Voice'),
+    edition(3, 'Sea', 'Robin Miles'), item(4, 'No credit', 'Bay')];
+  const search = async (user: typeof a, body: object = { query: 'fantasy' }) => {
+    const res = await post('scout', user.key, body, user.shelf.binding);
+    expect(res.status).toBe(200);
+    return (await res.json()).results;
+  };
+  const prefs = { ...a.shelf.preferences, narrators: ['robin miles'], avoidNarrators: ['Alex Reed'] };
+  expect((await a.change({ type: 'preferences', preferences: prefs })).status).toBe(200);
+  const picks = await search(a);
+  expect(picks).toEqual([expect.objectContaining({ providerId: 3, reason: 'Favorite narrator · Robin Miles',
+    narrators: ['Robin Miles'] }), expect.objectContaining({ providerId: 4 })]);
+  expect(JSON.stringify(picks)).not.toContain('appleDetail');
+  expect((await search(b)).map((x: { providerId: number }) => x.providerId)).toEqual([1, 2, 4]);
+  expect(await search(b, { mode: 'describe', query: 'Fantasy narrated by Robin Miles' }))
+    .toEqual([expect.objectContaining({ providerId: 3 })]);
+  expect(await search(a, { mode: 'describe', query: 'fantasy read by Alex Reed' })).toEqual([]);
+  expect(catalog.calls.map(call => call.url.searchParams.get('term'))).toEqual(Array(4).fill('fantasy'));
+});
+
+it('recommends a verified external successor only after an unambiguous visible finish', async () => {
+  const { catalog, db, login, post, flags } = await setup();
+  db.upsertBook({ ...db.getBook('one')!, series: 'Harbor', seriesSequence: 1 });
+  const a = await login('a');
+  const b = await login('b');
+  catalog.results = [item(10, 'Late: Harbor, Book 3', 'Leaf'), item(11, 'Unrelated', 'Sky'),
+    item(12, 'Return: Harbor, Book 2', 'Leaf'), item(13, 'Other: Harbor, Book 2', 'Sky'),
+    item(14, 'One: Harbor, Book 1', 'Leaf')];
+  const search = async (user: typeof a, query = 'Next in the Harbor series', keyword = false) => {
+    const res = await post('scout', user.key, keyword ? { query } : { mode: 'describe', query }, user.shelf.binding);
+    expect(res.status).toBe(200);
+    return (await res.json()).results;
+  };
+  expect(await search(a)).toEqual([expect.objectContaining({ providerId: 12, series: 'Harbor',
+    seriesSequence: 2, reason: 'Next in Harbor' })]);
+  expect(await search(b)).toEqual([]);
+  expect((await search(a, 'Harbor')).map((x: { providerId: number }) => x.providerId)).toEqual([12, 11]);
+  expect(await search(b, 'Late', true)).toContainEqual(expect.objectContaining({ providerId: 10 }));
+  const path = '/us/audiobook/return/id17';
+  catalog.pages.set(path, JSON.stringify({ product: JSON.stringify({ d: [{
+    id: '17', type: 'audio-books', attributes: { name: 'Return', artistName: 'Leaf', narrator: 'A. Reader' },
+    relationships: { 'audio-book-series': { data: [{ type: 'audio-book-series', attributes: { name: 'Harbor' },
+      meta: { seriesInfo: { seriesName: 'Harbor', sequenceNumber: '2' } } }] } },
+  }] }) }));
+  catalog.results.push({ ...item(17, 'Return', 'Leaf'), collectionViewUrl: 'https://books.apple.com' + path });
+  await a.change({ type: 'preferences', preferences: { ...a.shelf.preferences, narrators: ['A. Reader'] } });
+  expect(await search(a)).toEqual([expect.objectContaining({ providerId: 17, seriesSequence: 2 })]);
+  const keyword = await (await post('scout', a.key, { query: 'Harbor' }, a.shelf.binding)).json();
+  const vote = { slateId: keyword.slateId, providerId: 17 };
+  expect((await post('scout/vote', a.key, { ...vote, verdict: 'rejected' }, a.shelf.binding)).status).toBe(204);
+  expect(await search(a)).toEqual([]);
+  expect((await post('scout/vote', a.key, { ...vote, verdict: null }, a.shelf.binding)).status).toBe(204);
+  expect(await search(a)).toHaveLength(1);
+  catalog.results.push(item(15, 'Conflict: Harbor, Book 2', 'Leaf'));
+  expect(await search(a)).toEqual([]);
+  catalog.results.pop();
+  catalog.results.push(item(16, 'Different: Harbor, Book 1', 'Leaf'));
+  expect(await search(a, 'Different', true)).toContainEqual(expect.objectContaining({ providerId: 16 }));
+  expect(await search(a)).toEqual([]);
+  catalog.results.pop();
+  flags.revokeFirst = true;
+  expect(await search(a)).toEqual([]);
 });
