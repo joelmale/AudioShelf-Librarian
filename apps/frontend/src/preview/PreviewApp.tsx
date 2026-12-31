@@ -1,7 +1,9 @@
 import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { Activity, BookOpenCheck, BookmarkCheck, Bot, ChevronDown, FolderCog, FolderInput, Menu, MessageCircle, MoreHorizontal, Search, Settings as SettingsIcon, Sparkles, WandSparkles, X } from "lucide-react";
+import { Activity, BookOpenCheck, BookmarkCheck, Bot, ChevronDown, FolderCog, FolderInput, LogOut, Menu, MessageCircle, Moon, MoreHorizontal, Search, Settings as SettingsIcon, Sparkles, Sun, WandSparkles, X } from "lucide-react";
 import React from "react";
+import { useOperatorSession } from "../auth/OperatorSessionContext.js";
 import { useHealth, useOperations } from "../features/curator/api.js";
+import { readAdminTheme, saveAdminTheme, type AdminTheme } from "./theme.js";
 import "./preview.css";
 
 const AskPage = React.lazy(async () => ({ default: (await import("./pages/AskPage.js")).AskPage }));
@@ -108,7 +110,8 @@ function DiscoverHome() {
   return <DeferredRoute label="bestseller spotlight"><ScoutPage mode="spotlight"/></DeferredRoute>;
 }
 
-function PreviewShell() {
+function PreviewShell({ theme, onToggleTheme }: { theme: AdminTheme; onToggleTheme: () => void }) {
+  const { canSignOut, signingOut, signOut } = useOperatorSession();
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const [moreOpen, setMoreOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
@@ -189,7 +192,28 @@ function PreviewShell() {
           </form>
           {active && <button className="v2-active-top" onClick={() => go(`activity/${active.id}`)}><Bot/><span>{active.type}</span><strong>{pct}%</strong></button>}
           <NavLink className="v2-utility-link" to="/ask"><MessageCircle/><span>Ask</span></NavLink>
+          <button
+            type="button"
+            className="v2-icon-button v2-theme-toggle"
+            aria-label={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+            title={theme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+            aria-pressed={theme === "dark"}
+            onClick={onToggleTheme}
+          >
+            {theme === "light" ? <Moon/> : <Sun/>}
+          </button>
           <button className="v2-icon-button v2-settings-trigger" aria-label="Open settings" aria-expanded={settingsOpen} onClick={openSettings}><SettingsIcon/></button>
+          {canSignOut && (
+            <button
+              type="button"
+              className="v2-utility-link v2-signout-button"
+              aria-label="Sign out"
+              disabled={signingOut}
+              onClick={() => void signOut()}
+            >
+              <LogOut/><span>{signingOut ? "Signing out…" : "Sign out"}</span>
+            </button>
+          )}
         </header>
         <main className="v2-main"><Routes>
           <Route path="" element={<PreserveRedirect to="/discover" />}/>
@@ -306,6 +330,18 @@ function PreviewShell() {
                 <span><strong>Convert</strong><small>Review books that need M4B</small></span>
                 <ChevronDown />
               </button>
+              <button type="button" onClick={() => { closeMore(); onToggleTheme(); }}>
+                {theme === "light" ? <Moon /> : <Sun />}
+                <span><strong>{theme === "light" ? "Dark theme" : "Light theme"}</strong><small>{theme === "light" ? "Switch to dark appearance" : "Switch to light appearance"}</small></span>
+                <ChevronDown />
+              </button>
+              {canSignOut && (
+                <button type="button" disabled={signingOut} onClick={() => { closeMore(); void signOut(); }}>
+                  <LogOut />
+                  <span><strong>{signingOut ? "Signing out…" : "Sign out"}</strong><small>End this operator session</small></span>
+                  <ChevronDown />
+                </button>
+              )}
             </div>
           </section>
         </div>
@@ -322,5 +358,13 @@ function SettingsDeepLink({ onOpen }: { onOpen: () => void }) {
 }
 
 export default function PreviewApp() {
-  return <div id="ui-v2-root" data-ui-version="v2"><div id="ui-v2-portals"/><PreviewShell/></div>;
+  const [theme, setTheme] = React.useState<AdminTheme>(() => readAdminTheme());
+  const toggleTheme = React.useCallback(() => {
+    setTheme((current) => {
+      const next: AdminTheme = current === "light" ? "dark" : "light";
+      saveAdminTheme(next);
+      return next;
+    });
+  }, []);
+  return <div id="ui-v2-root" data-ui-version="v2" data-theme={theme}><div id="ui-v2-portals"/><PreviewShell theme={theme} onToggleTheme={toggleTheme}/></div>;
 }

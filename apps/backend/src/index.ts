@@ -9,7 +9,20 @@ import { createSystemRouter } from "./modules/system/index.js";
 import { createCuratorRouter, createCuratorServices } from "./modules/curator/index.js";
 import { createMcpRouter, type McpRouterHandle } from "./modules/curator/mcp/server.js";
 import { listenerRouter } from "./modules/curator/api/listener.js";
-import { listenerEnabled, verifyAccessToken, authenticate, authEnabled, authorizeApi } from "./security/auth.js";
+import {
+  listenerEnabled,
+  verifyAccessToken,
+  authenticate,
+  authEnabled,
+  authorizeApi,
+  setRootSessionVerifier,
+  verifyRootSession,
+} from "./security/auth.js";
+import {
+  ListenerSessions,
+  normalizeAbsListenerServer,
+  readListenerCookie,
+} from "./security/listenerSessions.js";
 
 const mcpEnabled = process.env.MCP_ENABLED?.toLowerCase() === "true";
 
@@ -30,11 +43,23 @@ async function main() {
   app.get('/api/listener/mode', async (req, res) => {
     const token = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
     let operator = false;
+    let authSource: 'oidc' | 'abs-root' | 'none' = 'none';
     if (listenerEnabled && authEnabled() && token) {
-      try { operator = (await verifyAccessToken(token)).role === 'administrator'; }
-      catch { /* A missing or invalid operator identity only gets the sign-in page. */ }
+      try {
+        if ((await verifyAccessToken(token)).role === 'administrator') {
+          operator = true;
+          authSource = 'oidc';
+        }
+      } catch { /* A missing or invalid operator identity only gets the sign-in page. */ }
     }
-    res.set('Cache-Control', 'private, no-store').json({ enabled: listenerEnabled, operator });
+    if (!operator && listenerEnabled && req.get('sec-fetch-site')?.toLowerCase() !== 'cross-site') {
+      const rootUser = await verifyRootSession(req.headers.cookie, { force: true });
+      if (rootUser) {
+        operator = true;
+        authSource = 'abs-root';
+      }
+    }
+    res.set('Cache-Control', 'private, no-store').json({ enabled: listenerEnabled, operator, authSource });
   });
   // Mount before the generic JSON parser so a malformed login is handled
   // privately. Do not let stale sign-in forms fall through to management.
@@ -114,7 +139,18 @@ async function main() {
   // Built once: the bundle owns a SQLite connection and a running encode worker,
   // so the MCP mount below shares it rather than constructing a second one.
   const curatorServices = createCuratorServices();
-  if (listenerEnabled) personal.use(listenerRouter(curatorServices));
+  if (listenerEnabled) {
+    const listenerSessions = new ListenerSessions(
+      normalizeAbsListenerServer(curatorServices.config.absUrl),
+      fetch,
+      { onLogout: (key) => ws.disconnectSession(key) },
+    );
+    setRootSessionVerifier((cookieHeader, opts) => {
+      const key = readListenerCookie(cookieHeader);
+      return key ? listenerSessions.verifyRoot(key, opts) : Promise.resolve(null);
+    });
+    personal.use(listenerRouter(curatorServices, fetch, listenerSessions));
+  }
 
   const shutdownHooks: Array<() => Promise<void>> = [];
   api.use("/librarian", createLibrarianRouter(config, ws, {
