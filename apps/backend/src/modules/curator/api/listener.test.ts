@@ -74,10 +74,13 @@ async function setup() {
     throw new Error('Unexpected call');
   });
   const app = express();
+  const charts = {
+    handler: async () => [] as import('../../librarian/services/bestsellers.js').SourceFetchResult[],
+  };
 
   app.use('/api/listener', listenerRouter({
     db, config: { absUrl: 'https://abs.test', embeddingModel: 'test' } as ApiServices['config'],
-  }, upstream));
+  }, upstream, { fetchCharts: () => charts.handler(), chartsTtlMs: 0 }));
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   cleanups.push(async () => {
@@ -101,7 +104,7 @@ async function setup() {
     const shelf = await open.json();
     return { key, shelf, change: (body: object) => post('change', key, body, shelf.binding) };
   };
-  return { post, login, db, flags, upstream, base, catalog };
+  return { post, login, db, flags, upstream, base, catalog, charts };
 }
 
 const item = (collectionId: number, collectionName: string, artistName: string, primaryGenreName = 'Mystery') => ({
@@ -720,4 +723,89 @@ it('promotes the exact successor above newer books without needing a taste profi
   const ambiguous = await refresh();
   expect(ambiguous.nextInSeries).toEqual([]);
   expect(ambiguous.recommendations).not.toContainEqual(expect.objectContaining({ id: 'two' }));
+});
+
+it('serves Top charts privately per listener with auth, validation, rate limiting, and safe failures', async () => {
+  const { login, post, charts } = await setup();
+  const a = await login('a');
+  const b = await login('b');
+  charts.handler = async () => [
+    {
+      source: 'apple',
+      status: 'ready',
+      errorMessage: null,
+      attributionUrl: 'https://books.apple.com/us/charts/audiobooks',
+      books: [
+        {
+          id: 'c1',
+          title: 'restricted',
+          author: 'Leaf',
+          coverUrl: 'https://cdn.example.com/restricted.jpg',
+          description: 'Restricted book on chart',
+          source: 'apple',
+          sourceUrl: 'https://books.apple.com/us/audiobook/id1',
+        },
+        {
+          id: 'c2',
+          title: 'Harbor Light',
+          author: 'Aster',
+          coverUrl: 'http://insecure.example.com/cover.jpg',
+          description: '<b>Good</b> read',
+          source: 'apple',
+          sourceUrl: 'javascript:alert(1)',
+        },
+      ],
+    },
+  ];
+
+  // Unauthenticated / stale binding / invalid body fail closed.
+  expect((await post('scout/charts')).status).toBe(401);
+  expect((await post('scout/charts', a.key, {}, 'stale-binding')).status).toBe(401);
+  expect((await post('scout/charts', a.key, { extra: true }, a.shelf.binding)).status).toBe(400);
+
+  // User A does not see `restricted` as owned; User B does.
+  const aRes = await (await post('scout/charts', a.key, {}, a.shelf.binding)).json();
+  const bRes = await (await post('scout/charts', b.key, {}, b.shelf.binding)).json();
+  expect(aRes.sources[0].books[0]).toMatchObject({ title: 'restricted', inLibrary: false, finished: false });
+  expect(bRes.sources[0].books[0]).toMatchObject({ title: 'restricted', inLibrary: true, finished: false });
+  expect(aRes.sources[0].books[1]).toMatchObject({
+    title: 'Harbor Light',
+    coverUrl: null,
+    storeUrl: null,
+    description: 'Good read',
+  });
+
+  // Upstream failure returns 503 without leaking error text.
+  charts.handler = async () => { throw new Error('private-upstream-secret'); };
+  const errRes = await post('scout/charts', a.key, {}, a.shelf.binding);
+  expect(errRes.status).toBe(503);
+  expect(await errRes.text()).not.toContain('private-upstream-secret');
+
+  // Rate limit is per verified listener (a already made 2 successful calls).
+  charts.handler = async () => [];
+  for (let i = 0; i < 10; i++) {
+    expect((await post('scout/charts', a.key, {}, a.shelf.binding)).status).toBe(200);
+  }
+  expect((await post('scout/charts', a.key, {}, a.shelf.binding)).status).toBe(429);
+  expect((await post('scout/charts', b.key, {}, b.shelf.binding)).status).toBe(200);
+});
+
+it('keeps operator snapshot and candidate tables untouched when serving listener charts', async () => {
+  const { login, post, charts, db } = await setup();
+  const a = await login('a');
+  const upsertSpy = vi.spyOn(db, 'upsertCandidate');
+  const snapshotSpy = vi.spyOn(db, 'saveSourceSnapshot');
+  charts.handler = async () => [
+    {
+      source: 'audible',
+      status: 'ready',
+      errorMessage: null,
+      attributionUrl: 'https://www.audible.com/charts/best',
+      books: [{ id: 'aud-1', title: 'Chart Hit', author: 'Wave', coverUrl: '', description: '', source: 'audible' }],
+    },
+  ];
+  const res = await post('scout/charts', a.key, {}, a.shelf.binding);
+  expect(res.status).toBe(200);
+  expect(upsertSpy).not.toHaveBeenCalled();
+  expect(snapshotSpy).not.toHaveBeenCalled();
 });
