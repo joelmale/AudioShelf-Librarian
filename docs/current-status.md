@@ -16,6 +16,10 @@ filters](abs-listener-profiles.md#language-and-abridgement) joined main at
 `c87944f` alongside Scout Top Charts. Verify catalog
 coverage after the next ABS catalog sync and check two real listeners after rollout.
 
+The local `codex/listener-history-preview` branch adds [review before import](abs-listener-profiles.md#listening-history-preview).
+Opening the shelf reads the last confirmed snapshot. Check first import, cancellation
+and repeat sync with separate listener accounts before rollout.
+
 ## Narrated collection intake — 2026-12-14
 
 Intake groups numbered MP3s, discs, tape sides and credited anthology stories.

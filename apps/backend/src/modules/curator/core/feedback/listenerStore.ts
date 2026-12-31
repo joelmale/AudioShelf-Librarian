@@ -86,6 +86,16 @@ export class ListenerStore {
 
   get scout() { return new ScoutStore(this.db, this.id); }
 
+  newSessions(sessions: ListeningSession[]) {
+    const stored = this.db.prepare('SELECT 1 FROM listener_sessions WHERE listener=? AND session=?');
+    const seen = new Set<string>();
+    return sessions.filter(row => {
+      if (seen.has(row.id)) return false;
+      seen.add(row.id);
+      return !stored.get(this.id, row.id);
+    });
+  }
+
   sync(progress: ListeningProgress[], sessions: ListeningSession[], now: number, gaps: Set<string> = new Set()) {
     this.db.transaction(() => {
       this.db.prepare('DELETE FROM listener_progress WHERE listener=?').run(this.id);

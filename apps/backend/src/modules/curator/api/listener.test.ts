@@ -26,7 +26,8 @@ async function setup() {
     db.upsertBookEmbedding({ bookId: id, cardHash: 'test', model: 'test',
       vector: new Float32Array(id === 'moon' ? [0, 1] : [1, 0]) });
   }
-  const flags = { sixth: false, nearFinish: false, revokeFirst: false, extra: false, missing: false, locked: false, fail: false, expired: false, empty: false, name: 'Alice', rotateTo: 'a' };
+  const lastUpdate = Date.now();
+  const flags = { onHistory: () => {}, gapsOnly: false, sixth: false, nearFinish: false, revokeFirst: false, extra: false, missing: false, locked: false, fail: false, expired: false, empty: false, name: 'Alice', rotateTo: 'a' };
   const tokens = (id: string, suffix = '') => Response.json({ user: {
     id, accessToken: 'access-' + id + suffix, refreshToken: 'refresh-' + id,
   } });
@@ -51,9 +52,10 @@ async function setup() {
     if (!a && auth !== 'Bearer access-b') throw new Error('Unexpected account');
     if (path === '/api/me') return Response.json({
       id: a ? 'a' : 'b', username: a ? flags.name : 'Bob', isActive: !flags.locked,
-      mediaProgress: flags.missing ? undefined : ids.slice(0, a ? (flags.sixth ? 6 : 5) : 1)
+      mediaProgress: flags.missing ? undefined : flags.gapsOnly ? ['unmirrored'].map(libraryItemId => ({ libraryItemId, progress: 0.5, lastUpdate }))
+        : ids.slice(0, a ? (flags.sixth ? 6 : 5) : 1)
         .concat(flags.extra ? ['one', 'unmirrored', 'restricted'] : []).map(libraryItemId => ({
-        libraryItemId, progress: a ? 1 : flags.nearFinish ? 0.95 : 0.2, isFinished: a, lastUpdate: Date.now(),
+        libraryItemId, progress: a ? 1 : flags.nearFinish ? 0.95 : 0.2, isFinished: a, lastUpdate,
       })),
     });
     if (path === '/api/libraries') return Response.json({
@@ -69,7 +71,8 @@ async function setup() {
         results: visible.slice(page * 4, page * 4 + 4).map(id => ({ id })) });
     }
     if (path === '/api/me/listening-sessions') {
-      return Response.json({ sessions: [{ id: 's', libraryItemId: 'one', startedAt: 1 }] });
+      flags.onHistory();
+      return Response.json({ sessions: flags.gapsOnly ? [] : [{ id: 's', libraryItemId: 'one', startedAt: 1 }] });
     }
     throw new Error('Unexpected call');
   });
@@ -92,7 +95,15 @@ async function setup() {
     method: 'POST', headers: { 'content-type': 'application/json', 'x-audioshelf-listener': marker,
       'x-listener-binding': binding, cookie }, body: JSON.stringify(body),
   });
-  const login = async (username: string) => {
+  const sync = async (key: string, binding: string) => {
+    const preview = await post('sync/preview', key, {}, binding);
+    expect(preview.status).toBe(200);
+    const { previewId } = await preview.json();
+    const response = await post('sync', key, { previewId }, binding);
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  const login = async (username: string, importHistory = true) => {
     const result = await post('login', '', { username, password: 'fixture' });
     expect(result.status).toBe(204);
     const cookie = result.headers.get('set-cookie')!;
@@ -101,8 +112,9 @@ async function setup() {
     const key = cookie.split(';')[0]!;
     const open = await post('open', key);
     expect(open.status).toBe(200);
-    const shelf = await open.json();
-    return { key, shelf, change: (body: object) => post('change', key, body, shelf.binding) };
+    const initial = await open.json();
+    const shelf = importHistory ? await sync(key, initial.binding) : initial;
+    return { key, shelf, sync: () => sync(key, shelf.binding), change: (body: object) => post('change', key, body, shelf.binding) };
   };
   return { post, login, db, flags, upstream, base, catalog, charts };
 }
@@ -117,7 +129,7 @@ it('carries a private Scout vote onto an imported work once, respects local choi
   const a = await login('a');
   const b = await login('b');
   const send = (user: typeof a, path: string, body = {}) => post(path, user.key, body, user.shelf.binding);
-  const shelf = async (user: typeof a, path = 'sync') => (await send(user, path)).json();
+  const shelf = async (user: typeof a, path = 'sync') => path === 'sync' ? user.sync() : (await send(user, path)).json();
   const search = async (user: typeof a) => (await send(user, 'scout', { query: 'harbor' })).json();
   const imported = 'unmirrored';
   catalog.results = [item(99, 'Hárbor (Unabridged)', 'Reef')];
@@ -300,7 +312,7 @@ it('fails closed before catalog access and keeps upstream failures private', asy
 });
 
 it('isolates profiles, playback, preferences, saves and votes on the same books', async () => {
-  const { login, post, db, flags } = await setup();
+  const { login, db, flags } = await setup();
   const a = await login('a');
   const b = await login('b');
   expect(a.shelf.taste).toMatchObject({ available: true, positives: 5, finished: 5 });
@@ -318,7 +330,7 @@ it('isolates profiles, playback, preferences, saves and votes on the same books'
   const changed = await b.change({ type: 'preferences', preferences: prefs });
   expect((await changed.json()).recommendations).toEqual([{ id: 'moon', reason: 'Favorite author' }]);
   flags.name = 'Renamed';
-  const again = await (await post('sync', a.key, {}, a.shelf.binding)).json();
+  const again = await a.sync();
   expect(again.username).toBe('Renamed');
   expect(again.preferences.genres).toEqual([]);
   expect(again.taste.positives).toBe(5);
@@ -386,25 +398,25 @@ it('reranks the same candidates when the fifth positive activates taste', async 
 });
 
 it('counts unique visible progress and eligible sources across sync and votes', async () => {
-  const { login, post, flags } = await setup();
+  const { login, flags } = await setup();
   flags.extra = true;
   const a = await login('a');
   expect(a.shelf.sync).toEqual({ matched: 5, unmatched: 1 });
   expect(a.shelf.taste).toMatchObject({ liked: 0, fromListening: 5, positives: 5 });
   const voted = await (await a.change({ type: 'vote', bookId: 'one', verdict: 'accepted' })).json();
   expect(voted.taste).toMatchObject({ liked: 1, fromListening: 4, positives: 5 });
-  const synced = await (await post('sync', a.key, {}, a.shelf.binding)).json();
+  const synced = await a.sync();
   expect(synced.taste).toEqual(voted.taste);
   expect(synced.sync).toEqual(a.shelf.sync);
   expect(JSON.stringify(synced)).not.toMatch(/unmirrored|restricted/);
   flags.empty = true;
-  const hidden = await (await post('sync', a.key, {}, a.shelf.binding)).json();
+  const hidden = await a.sync();
   expect(hidden.sync).toEqual({ matched: 0, unmatched: 0 });
   expect(hidden.taste).toMatchObject({ liked: 0, fromListening: 0 });
 });
 
 it('keeps profile and readiness on the same snapshot until the next sync', async () => {
-  const { login, post, flags } = await setup();
+  const { login, flags } = await setup();
   const a = await login('a');
   flags.extra = true;
   flags.sixth = true;
@@ -412,7 +424,7 @@ it('keeps profile and readiness on the same snapshot until the next sync', async
   expect(saved.syncedAt).toBe(a.shelf.syncedAt);
   expect(saved.taste.finished).toBe(5);
   expect(saved.sync).toEqual({ matched: 5, unmatched: 0 });
-  const refreshed = await (await post('sync', a.key, {}, a.shelf.binding)).json();
+  const refreshed = await a.sync();
   expect(refreshed.taste.finished).toBe(6);
   expect(refreshed.sync).toEqual({ matched: 6, unmatched: 1 });
   flags.empty = true;
@@ -886,4 +898,100 @@ it('keeps operator snapshot and candidate tables untouched when serving listener
   expect(res.status).toBe(200);
   expect(upsertSpy).not.toHaveBeenCalled();
   expect(snapshotSpy).not.toHaveBeenCalled();
+});
+
+it('opens and previews without syncing, then imports only the verified listener snapshot once', async () => {
+  const { login, post, flags, db, upstream } = await setup();
+  flags.extra = true;
+  const { key, shelf } = await login('a', false);
+  const read = () => db.listener('https://abs.test', 'a').read(new Set(['one', 'two', 'three', 'four', 'five', 'unmirrored']));
+  expect(shelf.syncedAt).toBeNull();
+  expect(shelf.taste.finished).toBe(0);
+  expect(upstream.mock.calls.some(([url]) => String(url).includes('listening-sessions'))).toBe(false);
+  const preview = () => post('sync/preview', key, {}, shelf.binding);
+  const confirm = (body: object) => post('sync', key, body, shelf.binding);
+  expect((await confirm({})).status).toBe(400);
+  const response = await preview();
+  expect(response.headers.get('cache-control')).toContain('no-store');
+  const plan = await response.json();
+  expect(plan).toMatchObject({ matched: 5, finished: 5, added: 5, updated: 0, removed: 0, unmatched: 1, newSessions: 1 });
+  expect(plan.examples).toHaveLength(5);
+  expect(JSON.stringify(plan)).not.toMatch(/unmirrored|restricted|access-|bookId|startedAt/);
+  expect((await confirm({ previewId: plan.previewId, progress: [] })).status).toBe(400);
+  expect((await (await post('open', key)).json()).syncedAt).toBeNull();
+  expect(read().progress).toEqual([]);
+  expect((await (await preview()).json()).newSessions).toBe(1);
+  const expired = await confirm({ previewId: plan.previewId });
+  expect(expired.status).toBe(409);
+  const { previewId } = await expired.json();
+  expect(read().syncedAt).toBeNull();
+  const imported = await (await confirm({ previewId })).json();
+  expect(imported.sync).toEqual({ matched: 5, unmatched: 1 });
+  expect(imported.taste.finished).toBe(5);
+  expect((await confirm({ previewId })).status).toBe(409);
+  expect((await (await preview()).json())).toMatchObject({ added: 0, updated: 0, newSessions: 0 });
+  flags.sixth = true;
+  const reopened = await (await post('open', key)).json();
+  expect(reopened.syncedAt).toBe(imported.syncedAt);
+  expect(reopened.taste.finished).toBe(5);
+});
+
+it('requires a fresh decision after account, playback or permission changes and preserves the prior snapshot on errors', async () => {
+  const { login, flags, post } = await setup();
+  const a = await login('a', false);
+  const b = await login('b');
+  const preview = async (user: typeof a) => (await post('sync/preview', user.key, {}, user.shelf.binding)).json();
+  const confirm = (user: typeof a, previewId: string) => post('sync', user.key, { previewId }, user.shelf.binding);
+  const initial = await preview(a);
+  expect((await post('sync/preview', b.key, {}, a.shelf.binding)).status).toBe(401);
+  expect((await confirm(b, initial.previewId)).status).toBe(409);
+  flags.revokeFirst = true;
+  const restricted = await confirm(a, initial.previewId);
+  expect(restricted.status).toBe(409);
+  expect(await restricted.json()).toMatchObject({ matched: 4, newSessions: 0 });
+  flags.revokeFirst = false;
+  const before = await preview(b);
+  flags.nearFinish = true;
+  const changed = await confirm(b, before.previewId);
+  expect(changed.status).toBe(409);
+  const revised = await changed.json();
+  expect(revised).toMatchObject({ updated: 1, examples: [{ title: 'one', progress: 0.95 }] });
+  flags.missing = true;
+  expect((await confirm(b, revised.previewId)).status).toBe(502);
+  flags.missing = false;
+  expect((await (await post('open', b.key)).json()).syncedAt).toBe(b.shelf.syncedAt);
+  expect((await (await post('open', a.key)).json()).syncedAt).toBeNull();
+});
+
+it('updates missing-book coverage alone and warns before replacing previously matched progress', async () => {
+  const { login, post, flags } = await setup();
+  const a = await login('a');
+  flags.gapsOnly = flags.extra = true;
+  const plan = await (await post('sync/preview', a.key, {}, a.shelf.binding)).json();
+  expect(plan).toMatchObject({ added: 0, matched: 0, removed: 5, unmatched: 1 });
+  expect(plan.removedExamples).toContain('one');
+  expect((await (await post('open', a.key)).json()).taste.finished).toBe(5);
+  const replaced = await (await post('sync', a.key, { previewId: plan.previewId }, a.shelf.binding)).json();
+  expect(replaced.taste.finished).toBe(0);
+  expect(replaced.sync).toEqual({ matched: 0, unmatched: 1 });
+  flags.extra = false;
+  expect((await a.sync()).sync).toEqual({ matched: 0, unmatched: 0 });
+});
+
+it('checks permissions after fetching sessions and rejects expired confirmations', async () => {
+  const { login, post, flags } = await setup();
+  const a = await login('a', false);
+  const preview = () => post('sync/preview', a.key, {}, a.shelf.binding);
+  flags.onHistory = () => { flags.revokeFirst = true; };
+  const plan = await (await preview()).json();
+  expect(plan).toMatchObject({ matched: 4, newSessions: 0 });
+  expect(JSON.stringify(plan)).not.toContain('"one"');
+  const now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 301_000);
+  try {
+    expect((await post('sync', a.key, { previewId: plan.previewId }, a.shelf.binding)).status).toBe(409);
+  } finally {
+    clock.mockRestore();
+  }
+  expect((await (await post('open', a.key)).json()).syncedAt).toBeNull();
 });

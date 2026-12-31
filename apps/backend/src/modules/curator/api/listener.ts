@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { json, Router, type Request } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
@@ -13,6 +14,7 @@ import {
 } from '../../../security/listenerSessions.js';
 import { changeSchema } from '../core/feedback/listenerStore.js';
 import { buildGenreAliasLookup } from '../core/feedback/genreMatching.js';
+import { planListenerImport } from '../core/feedback/listenerImport.js';
 import { listenerShelf } from '../core/feedback/listenerShelf.js';
 import { rankScout, resolveScoutVotes, scoutSearch, scoutVote } from '../core/feedback/listenerScout.js';
 import { discoverScout, interpretScout } from '../core/feedback/scoutIntent.js';
@@ -29,6 +31,7 @@ import type { ApiServices } from './services.js';
 const options = { secure: true, httpOnly: true, sameSite: 'strict' as const, path: '/' };
 const key = (req: Request) => readListenerCookie(req.headers.cookie);
 const empty = z.object({}).strict();
+const confirmImport = z.object({ previewId: z.string().uuid() }).strict();
 const shownSchema = z.object({ slateId: z.string().uuid() }).strict();
 
 export function listenerRouter(
@@ -40,6 +43,8 @@ export function listenerRouter(
   const { db, config } = services;
   const server = normalizeAbsListenerServer(config.absUrl);
   const sessions = sharedSessions ?? new ListenerSessions(server, request);
+  // One outstanding review per login. Session expiry or logout drops its key.
+  const previews = new WeakMap<object, { id: string; digest: string; expires: number }>();
   const chartsProvider = createListenerChartsProvider({
     db,
     fetchFeeds: chartOptions?.fetchCharts,
@@ -184,14 +189,18 @@ export function listenerRouter(
     res.json(buildListenerCharts(loaded.feeds, books, state, Date.now(), loaded.fetchedAt));
   });
 
-  router.post(['/open', '/sync', '/refresh', '/change', '/shown'], async (req, res) => {
+  router.post(['/open', '/sync/preview', '/sync', '/refresh', '/change', '/shown'], async (req, res) => {
     const id = key(req);
     const binding = req.path === '/open' ? undefined : req.get('x-listener-binding') ?? '';
     const change = req.path === '/change' ? changeSchema.safeParse(req.body) : null;
     const shown = req.path === '/shown' ? shownSchema.safeParse(req.body) : null;
-    const parsed = change ?? shown ?? empty.safeParse(req.body);
+    const confirmation = req.path === '/sync' ? confirmImport.safeParse(req.body) : null;
+    const parsed = change ?? shown ?? confirmation ?? empty.safeParse(req.body);
     if (!parsed.success) { res.sendStatus(400); return; }
     const { client, id: user, username, binding: current, progress } = await sessions.verify(id, binding);
+    // Recheck visibility after fetching history, immediately before use.
+    const history = req.path === '/sync/preview' || confirmation?.success
+      ? await client.getListeningSessions() : null;
     const visible = await client.visibleBookIds();
     // getAllBooks([]) means ALL books. Always intersect explicitly, even on zero access.
     const books = db.getAllBooks().filter(book => visible.has(book.id));
@@ -205,12 +214,20 @@ export function listenerRouter(
     if (change?.success) {
       if ('bookId' in change.data && !allowed.has(change.data.bookId)) { res.sendStatus(404); return; }
       if (!store.change(change.data, Date.now())) { res.sendStatus(404); return; }
-    } else if (req.path !== '/refresh') {
-      const history = await client.getListeningSessions();
-      sessions.check(id, current);
-      const gaps = new Set(progress.map(p => p.bookId).filter(book => visible.has(book) && !allowed.has(book)));
-      store.sync(progress.filter(row => allowed.has(row.bookId)),
-        history.filter(row => allowed.has(row.bookId)), Date.now(), gaps);
+    } else if (history) {
+      const session = sessions.check(id, current);
+      const plan = planListenerImport(store, books, visible, progress, history);
+      const pending = previews.get(session);
+      const now = Date.now();
+      if (!confirmation?.success || !pending || pending.expires <= now
+          || pending.id !== confirmation.data.previewId || pending.digest !== plan.digest) {
+        const previewId = randomUUID();
+        previews.set(session, { id: previewId, digest: plan.digest, expires: now + 5 * 60_000 });
+        res.status(confirmation ? 409 : 200).json({ previewId, ...plan.preview });
+        return;
+      }
+      previews.delete(session);
+      store.sync(plan.progress, plan.sessions, now, plan.gaps);
     }
     // The snapshot and counts must describe the same sync, even if ABS
     // reports new activity when verifying a vote or a preference change.

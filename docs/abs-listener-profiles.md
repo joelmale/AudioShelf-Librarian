@@ -12,7 +12,7 @@ This branch implements the first part of the listener milestone. The listener po
 2. Use an HTTPS AudioShelf origin and set `ABS_URL` to the HTTPS base URL of the matching ABS server, including any path prefix. The backend must trust its TLS certificate. Redirects are rejected. Use the same canonical URL across restarts. Changing it selects a new profile namespace.
 3. Set `ABS_LISTENER_ENABLED=true` on the AudioShelf service and recreate it. The default is false. Use an ABS server with [local username/password sign-in and the access/refresh token flow](https://github.com/advplyr/audiobookshelf/blob/master/server/Auth.js). SSO-only listener accounts do not have a login flow in this release.
 4. **Plan operator access before enabling.** With listener mode on, the original UI, global REST API, MCP and event socket require an OIDC administrator. With `AUTH_ENABLED=false` those management surfaces are unavailable. To retain them, configure `AUTH_ENABLED=true`, `OIDC_ISSUER`, `OIDC_AUDIENCE` and the administrator group. Forward the administrator's own bearer token through a trusted proxy for HTTP and socket upgrades. Never inject a shared operator token into listener traffic. A verified administrator sees the existing interface. Use a separate browser session without operator credentials for listener tests. The health check and separately authenticated ABS webhook retain their existing functions.
-5. Open the app and sign in with a local ABS account. The app syncs on sign-in, page load and manual Sync. Sign out before changing accounts on a shared device. To revert, first withdraw listener access at the proxy, restore the original access controls and disable the flag. Disabling the flag leaves profile data in place.
+5. Open the app and sign in with a local ABS account. Choose **Review history** to preview the first import. Use **Sync** for later updates. Sign out before changing accounts on a shared device. To revert, first withdraw listener access at the proxy, restore the original access controls and disable the flag. Disabling the flag leaves profile data in place.
 
 ## What stays private
 
@@ -21,6 +21,14 @@ Listener endpoints live under `/api/listener`. The server sends credentials only
 SQLite keeps separate profile, progress, session and choice records keyed by the verified ABS user ID and canonical server URL. A rename keeps the same identity. Legacy activity has no verifiable owner and remains outside these profiles. The listener portal never reads shared chat, acquisition, candidate intent or recommendation history. It intersects the active catalog with the current user's [ABS-visible items](https://audiobookshelf.org/docs/documentation/server-management/user-management/) before scoring. An empty result stays empty.
 
 Favorite authors and genres boost exact case-insensitive matches. Avoided genres, rejected books and optionally completed books stay out of picks. Each listener can change or clear a vote in Library. Bookmarks are independent of votes. The existing multi-cluster taste engine uses explicit votes and progress-derived signals. Five distinct positive embedded titles are needed. Before a taste profile is available, declared preferences, series progress and recent additions can already influence the order.
+
+## Listening history preview
+
+Sign-in and reload verify access and open the last saved shelf. They do not import playback. You can use preferences, bookmarks, votes and Scout without importing. Select **Review history** or **Sync** to compare your own current ABS progress with the saved snapshot.
+
+- Review matched books, finished books, new sessions, progress changes and removals. Examples show up to five changed titles and five removals. A missing catalog match contributes only to the missing count. Restricted titles stay hidden.
+- **Cancel** returns to a freshly authorized shelf without changing history. **Import history** replaces the progress snapshot, including clearing records no longer accessible, and adds new sessions from the latest 500. **Clear saved progress** warns when all visible saved progress would be removed. **Confirm sync** refreshes coverage even when no matched progress changes. This never writes back to ABS or changes votes or bookmarks.
+- A review belongs to one login and expires after five minutes. Confirming fetches the data again. Changed history, a changed accessible catalog or a replaced review requires another decision. If the request fails, reopen the shelf to check the last successful sync.
 
 ## Narrators and series
 

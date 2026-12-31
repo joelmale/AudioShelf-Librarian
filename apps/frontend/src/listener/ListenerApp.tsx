@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, Headphones, RefreshCw, SlidersHorizontal, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { ChipInput, appendChipTerm, appendChipTerms } from './ChipInput.js';
+import { HistoryPreview, type HistoryReview } from './HistoryPreview.js';
 import './listener.css';
 
 type Edition = { language?: string | null; abridged?: boolean | null };
@@ -14,7 +15,7 @@ type Book = Edition & {
   saved: boolean; fromScout: boolean; verdict: 'accepted' | 'rejected' | null; finished: boolean; progress: number;
 };
 type Shelf = {
-  binding: string; username: string; preferences: Preferences; syncedAt: number;
+  binding: string; username: string; preferences: Preferences; syncedAt: number | null;
   sync: { matched: number; unmatched: number };
   taste: {
     available: boolean; minimum: number; positives: number; modes: number; finished: number;
@@ -631,6 +632,10 @@ function Collection({ shelf, change, shown, denied, forget, libraryLanguages }: 
 
 export default function ListenerApp({ onOperatorLogin }: { onOperatorLogin?: () => void } = {}) {
   const [shelf, setShelf] = useState<Shelf | null>(null);
+  const [review, setReview] = useState<HistoryReview | null>(null);
+  useEffect(() => {
+    if (review) document.getElementById('history-heading')?.focus();
+  }, [review]);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(true);
@@ -648,6 +653,7 @@ export default function ListenerApp({ onOperatorLogin }: { onOperatorLogin?: () 
     if (!next || lastShown.current?.binding !== next.binding || lastShown.current.slateId !== next.slateId) {
       lastShown.current = null;
     }
+    setReview(null);
     setShelf(next);
   }, []);
 
@@ -695,6 +701,14 @@ export default function ListenerApp({ onOperatorLogin }: { onOperatorLogin?: () 
         clear();
         if (action !== 'open') setError(action === 'login'
           ? 'Check your Audiobookshelf username and password.' : 'Please sign in again.');
+        return;
+      }
+      if ((action === 'sync/preview' && res.ok) || (action === 'sync' && res.status === 409)) {
+        const preview = await res.json() as HistoryReview;
+        if (seq !== generation.current) return;
+        lastShown.current = null;
+        setReview(preview);
+        if (res.status === 409) setError('Your review expired or the history changed. Check the new preview before importing.');
         return;
       }
       if (!res.ok) {
@@ -786,22 +800,27 @@ export default function ListenerApp({ onOperatorLogin }: { onOperatorLogin?: () 
       void send('login', { username: data.get('username'), password: data.get('password') });
     }}>
       <h1>Your listening shelf</h1>
-      <p>Sign in with your Audiobookshelf account to sync listening history and get personal picks.</p>
+      <p>Sign in with Audiobookshelf to get personal picks. You can review your history before importing it.</p>
       <label>Username<input name="username" required autoComplete="username" /></label>
       <label>Password<input name="password" type="password" required autoComplete="current-password" /></label>
       <button className="ls-primary">Sign in with Audiobookshelf</button>
     </form>}
-    {shelf && <fieldset key={shelf.binding} disabled={busy}>
+    {shelf && review && <HistoryPreview review={review} username={shelf.username} busy={busy}
+      cancel={() => send('refresh', {}, shelf.binding)}
+      confirm={() => send('sync', { previewId: review.previewId }, shelf.binding)} />}
+    {shelf && !review && <fieldset key={shelf.binding} disabled={busy}>
       <section className="ls-intro">
         <div><h1>{shelf.username}’s shelf</h1>
           <p>{shelf.taste.available ? 'Taste profile active · ' + shelf.taste.positives + ' books shaping your picks'
             : 'Taste profile · ' + shelf.taste.positives + ' of ' + shelf.taste.minimum + ' books'}</p>
           {!shelf.taste.available && <p>Choose favorites in Preferences or like books in Library. Finished and liked books count once AudioShelf can match them to similar titles.</p>}
-          <small>{shelf.books.length} books · {shelf.taste.finished} finished · Synced {new Date(shelf.syncedAt).toLocaleString()}</small>
+          <small>{shelf.books.length} books · {shelf.taste.finished} finished · {shelf.syncedAt === null
+            ? 'History not imported' : 'Synced ' + new Date(shelf.syncedAt).toLocaleString()}</small>
           <ProfileDetails shelf={shelf} />
         </div>
         <div className="ls-tools">
-          <button onClick={() => send('sync', {}, shelf.binding)}><RefreshCw />Sync</button>
+          <button onClick={() => send('sync/preview', {}, shelf.binding)}><RefreshCw />
+            {shelf.syncedAt === null ? 'Review history' : 'Sync'}</button>
           <button aria-expanded={editing} onClick={() => setEditing(!editing)}><SlidersHorizontal />Preferences</button>
         </div>
       </section>

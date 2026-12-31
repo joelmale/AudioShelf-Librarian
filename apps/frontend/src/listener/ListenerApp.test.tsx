@@ -413,22 +413,32 @@ it('keeps the current shelf on transient reporting errors', async () => {
   expect(element.querySelector('[role=alert]')).toBeNull();
 });
 
-it('ignores a late denial after Library receives a new list that has not yet been shown', async () => {
+const historyReview = {
+  previewId: 'review-1', matched: 3, finished: 2, newSessions: 4, unmatched: 1,
+  added: 2, updated: 1, removed: 0, removedExamples: [],
+  examples: [{ title: 'At Sea', progress: 0.23, finished: false }],
+};
+
+it('ignores a late denial for a list that was replaced by a history review', async () => {
   let deny!: (response: Response) => void;
   const report = new Promise<Response>(resolve => { deny = resolve; });
   const refreshed = { ...shelf, slateId: 'f9c15743-32c5-4797-9ed9-47f534650e2b',
     books: [{ ...shelf.books[0], title: 'Coastline' }] };
   const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
     .mockImplementationOnce(() => report)
-    .mockResolvedValueOnce(Response.json(refreshed));
+    .mockResolvedValueOnce(Response.json(historyReview))
+    .mockResolvedValueOnce(Response.json(refreshed))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
   const element = await render();
   const buttons = Array.from(element.querySelectorAll('button'));
   await act(async () => buttons.find(b => b.textContent === 'Library')!.click());
   await act(async () => buttons.find(b => b.textContent === 'Sync')!.click());
-  expect(element.textContent).toContain('Coastline');
+  expect(element.textContent).toContain('At Sea');
   await act(async () => deny(new Response(null, { status: 403 })));
+  expect(element.textContent).toContain('At Sea');
+  await act(async () => element.querySelector<HTMLButtonElement>('.ls-history .ls-primary')!.click());
   expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
-    '/api/listener/open', '/api/listener/shown', '/api/listener/sync',
+    '/api/listener/open', '/api/listener/shown', '/api/listener/sync/preview', '/api/listener/sync', '/api/listener/shown',
   ]);
   expect(element.textContent).toContain('Coastline');
   expect(element.querySelector('[role=alert]')).toBeNull();
@@ -901,4 +911,68 @@ it('handles Top charts 429, 403, unavailable notice, cover error hiding, and Sco
 
   await click('Refresh charts');
   expect(element.textContent).toContain('Your library access changed');
+});
+
+it('keeps first import optional, cancels without syncing and confirms only the refreshed review', async () => {
+  const initial = { ...shelf, syncedAt: null, recommendations: [] };
+  const stale = { ...historyReview, previewId: 'review-2', removed: 1, removedExamples: ['Lost at Sea'] };
+  let attempts = 0;
+  const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    if (url === '/api/listener/open' || url === '/api/listener/refresh') return Response.json(initial);
+    expect(new Headers(init?.headers).get('x-listener-binding')).toBe('first');
+    if (url === '/api/listener/sync/preview') return Response.json(historyReview);
+    expect(url).toBe('/api/listener/sync');
+    return ++attempts === 1 ? Response.json(stale, { status: 409 }) : Response.json({ ...shelf, recommendations: [] });
+  });
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(b => b.textContent === label)!.click());
+  expect(element.textContent).toContain('History not imported');
+  expect(mock).toHaveBeenCalledTimes(1);
+  await click('Review history');
+  expect(element.textContent).toContain('At Sea');
+  expect(element.textContent).toContain('23%');
+  expect(element.textContent).toContain('1 book is missing');
+  await click('Cancel');
+  expect(element.textContent).not.toContain('At Sea');
+  expect(attempts).toBe(0);
+  await click('Review history');
+  await click('Import history');
+  expect(element.querySelector('[role=alert]')?.textContent).toContain('Check the new preview');
+  expect(element.textContent).toContain('Lost at Sea');
+  expect(attempts).toBe(1);
+  await click('Import history');
+  expect(element.textContent).not.toContain('Lost at Sea');
+  expect(mock.mock.calls.filter(([url]) => url === '/api/listener/sync')
+    .map(([, init]) => JSON.parse(String(init?.body)))).toEqual([{ previewId: 'review-1' }, { previewId: 'review-2' }]);
+});
+
+it('warns before clearing progress and drops the private preview on access denial', async () => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ ...shelf, recommendations: [] }))
+    .mockResolvedValueOnce(Response.json({ ...historyReview, matched: 0, added: 0, updated: 0, finished: 0,
+      removed: 1, removedExamples: ['Private title'], examples: [] }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }));
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(b => b.textContent === label)!.click());
+  await click('Sync');
+  expect(element.textContent).toContain('All visible saved progress will be cleared');
+  await click('Clear saved progress');
+  expect(element.textContent).not.toContain('Private title');
+  expect(element.textContent).toContain('Please sign in again');
+});
+
+it('allows confirming a sync with only missing books and no matched changes', async () => {
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({ ...shelf, recommendations: [] }))
+    .mockResolvedValueOnce(Response.json({ ...historyReview, matched: 0, added: 0, updated: 0, finished: 0,
+      newSessions: 0, examples: [] }))
+    .mockResolvedValueOnce(Response.json({ ...shelf, recommendations: [], sync: { matched: 0, unmatched: 1 } }));
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(b => b.textContent === label)!.click());
+  await click('Sync');
+  expect(element.textContent).toContain('No matching history');
+  await click('Confirm sync');
+  expect(mock.mock.calls[2][0]).toBe('/api/listener/sync');
+  expect(element.textContent).toContain('Missing books can contribute');
 });

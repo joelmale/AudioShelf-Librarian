@@ -128,3 +128,15 @@
 @media (max-width: 480px) {
   .ls-chart-cover { width: 48px; height: 48px; }
 }
+
+.ls-history { max-width: 620px; margin: 28px auto; padding: clamp(16px, 4vw, 32px); }
+.ls-history h1 { margin: 8px 0 12px; }
+.ls-history dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 20px 0; }
+.ls-history dl div { display: flex; flex-direction: column-reverse; justify-content: flex-end; background: #eaf3f1; border-radius: 12px; padding: 12px; }
+.ls-history dt { font-size: 13px; color: #315c57; }
+.ls-history dd { font-size: 26px; font-weight: 600; margin: 0; }
+.ls-history-list { margin: 14px 0; }
+.ls-history-list div { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px solid #dce2db; padding: 9px 0; }
+.ls-history-list strong { flex-shrink: 0; font-size: 14px; color: #135c56; }
+.ls-history-warning { background: #fff0da; color: #743a0b; padding: 14px; border-radius: 12px; margin: 14px 0; }
+.ls-history .ls-tools { margin-top: 18px; }
