@@ -97,14 +97,47 @@ function subjectsFrom(doc: HardcoverBookLike): string[] {
   return [...new Set([...asStringArray(doc.genres), ...asStringArray(doc.moods), ...asStringArray(doc.tags)])];
 }
 
+function findVerifiedHit(
+  hits: HardcoverBookLike[],
+  verifiedSubjects: readonly string[]
+): HardcoverBookLike | undefined {
+  if (hits.length === 0) return undefined;
+  // Only one candidate — no ambiguity to resolve, since a cached 'ok' row
+  // only exists because SOME hit matched, and here there is only one.
+  if (hits.length === 1) return hits[0];
+  const matches = hits.filter((hit) => sameSubjectSet(subjectsFrom(hit), verifiedSubjects));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 /**
  * Normalized reception prior in [0,1] for a cached Hardcover payload, or
- * `null` when the book has too few ratings to say anything. `null` is the
- * value `ranker.ts` scores at its neutral midpoint — see its docblock on why
- * unknown reception must not be scored as zero.
+ * `null` when the book has too few ratings to say anything. Accepts either the
+ * stored `EnrichmentPayload` envelope (`{ raw, entities, subjects }`) or the
+ * bare GraphQL response (`{ data: { search: { results: { hits: [...] } } } }`).
+ * For multi-hit wrapped envelopes, verifies the matched hit against
+ * `subjects` (returning `null` when ambiguous rather than guessing `hits[0]`).
+ * `null` is the value `ranker.ts` scores at its neutral midpoint — see its
+ * docblock on why unknown reception must not be scored as zero.
  */
-export function hardcoverReceptionPrior(raw: unknown): number | null {
-  const [doc] = extractHits(raw);
+export function hardcoverReceptionPrior(input: unknown): number | null {
+  let doc: HardcoverBookLike | undefined;
+  if (
+    input !== null &&
+    typeof input === 'object' &&
+    'raw' in input &&
+    (input as { raw?: unknown }).raw !== undefined
+  ) {
+    const hits = extractHits((input as { raw: unknown }).raw);
+    const subjects = (input as { subjects?: unknown }).subjects;
+    if (Array.isArray(subjects)) {
+      if (!subjects.every((entry): entry is string => typeof entry === 'string')) return null;
+      doc = findVerifiedHit(hits, subjects);
+    } else {
+      doc = hits.length === 1 ? hits[0] : undefined;
+    }
+  } else {
+    [doc] = extractHits(input);
+  }
   if (!doc) return null;
   const rating = asNumber(doc.rating);
   const count = asNumber(doc.ratings_count);
@@ -151,17 +184,7 @@ export function hardcoverFacets(
   raw: unknown,
   verifiedSubjects: readonly string[]
 ): { genres: string[]; moods: string[]; tags: string[] } {
-  const hits = extractHits(raw);
-  if (hits.length === 0) return EMPTY_FACETS;
-  // Only one candidate — no ambiguity to resolve, since a cached 'ok' row
-  // only exists because SOME hit matched, and here there is only one.
-  let doc: HardcoverBookLike | undefined;
-  if (hits.length === 1) {
-    doc = hits[0];
-  } else {
-    const matches = hits.filter((hit) => sameSubjectSet(subjectsFrom(hit), verifiedSubjects));
-    doc = matches.length === 1 ? matches[0] : undefined;
-  }
+  const doc = findVerifiedHit(extractHits(raw), verifiedSubjects);
   if (!doc) return EMPTY_FACETS;
   return {
     genres: asStringArray(doc.genres),

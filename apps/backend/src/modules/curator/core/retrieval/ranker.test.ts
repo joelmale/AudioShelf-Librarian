@@ -350,3 +350,250 @@ describe('mood synonym alignment without denominator inflation', () => {
     }
   });
 });
+
+describe('rankBooks opt-in diversity and seriesOrder', () => {
+  function seedCustomBook(overrides: Partial<Book> & Pick<Book, 'id' | 'title'>): Book {
+    const book: Book = {
+      author: null,
+      series: null,
+      seriesSequence: null,
+      durationSeconds: null,
+      publishedYear: null,
+      genres: [],
+      description: null,
+      coverPath: null,
+      absAddedAt: null,
+      lastSyncedAt: FIXTURE_NOW,
+      ...overrides,
+    };
+    db.upsertBook(book);
+    return book;
+  }
+
+  it('omitting diversity and seriesOrder preserves baseline ordering and scores', () => {
+    const a1 = seedCustomBook({ id: 'a1', title: 'A1', author: 'Author A', series: 'Saga', seriesSequence: 2 });
+    const a2 = seedCustomBook({ id: 'a2', title: 'A2', author: 'Author A', series: 'Saga', seriesSequence: 3 });
+    const b1 = seedCustomBook({ id: 'b1', title: 'B1', author: 'Author B', series: null, seriesSequence: null });
+    const store = new EmbeddingStore([
+      { bookId: 'a1', model: 'm', cardHash: 'h1', vector: new Float32Array([1, 0]) },
+      { bookId: 'a2', model: 'm', cardHash: 'h2', vector: new Float32Array([0.99, Math.sqrt(1 - 0.99 * 0.99)]) },
+      { bookId: 'b1', model: 'm', cardHash: 'h3', vector: new Float32Array([0.96, Math.sqrt(1 - 0.96 * 0.96)]) },
+    ]);
+
+    const results = rankBooks(
+      { candidates: [a1, a2, b1], queryVector: new Float32Array([1, 0]), store },
+      db
+    );
+    expect(ids(results)).toEqual(['a1', 'a2', 'b1']);
+  });
+
+  it('diversity spreads repeated authors and series without dropping candidates or altering scores', () => {
+    const a1 = seedCustomBook({ id: 'a1', title: 'A1', author: 'Author A', series: 'Saga', seriesSequence: 1 });
+    const a2 = seedCustomBook({ id: 'a2', title: 'A2', author: 'Author A', series: 'Saga', seriesSequence: 2 });
+    const a3 = seedCustomBook({ id: 'a3', title: 'A3', author: 'Author A', series: 'Other', seriesSequence: 1 });
+    const b1 = seedCustomBook({ id: 'b1', title: 'B1', author: 'Author B', series: 'Saga', seriesSequence: 3 });
+    const c1 = seedCustomBook({ id: 'c1', title: 'C1', author: 'Author C', series: null, seriesSequence: null });
+    const store = new EmbeddingStore([
+      { bookId: 'a1', model: 'm', cardHash: 'h1', vector: new Float32Array([1, 0]) },
+      { bookId: 'a2', model: 'm', cardHash: 'h2', vector: new Float32Array([0.98, Math.sqrt(1 - 0.98 * 0.98)]) },
+      { bookId: 'a3', model: 'm', cardHash: 'h3', vector: new Float32Array([0.97, Math.sqrt(1 - 0.97 * 0.97)]) },
+      { bookId: 'b1', model: 'm', cardHash: 'h4', vector: new Float32Array([0.96, Math.sqrt(1 - 0.96 * 0.96)]) },
+      { bookId: 'c1', model: 'm', cardHash: 'h5', vector: new Float32Array([0.95, Math.sqrt(1 - 0.95 * 0.95)]) },
+    ]);
+    const candidates = [a1, a2, a3, b1, c1];
+    const baseline = rankBooks({ candidates, queryVector: new Float32Array([1, 0]), store }, db);
+    const diversified = rankBooks(
+      {
+        candidates,
+        queryVector: new Float32Array([1, 0]),
+        store,
+        diversity: { authorPenalty: 0.05, seriesPenalty: 0.07, windowSize: 5 },
+      },
+      db
+    );
+
+    expect(diversified).toHaveLength(candidates.length);
+    // Author C (no author/series conflict) jumps ahead of Author A and Saga duplicates.
+    // Then a3 (authorPenalty 0.05) beats b1 (seriesPenalty 0.07) because seriesPenalty > authorPenalty.
+    expect(ids(diversified)).toEqual(['a1', 'c1', 'a3', 'b1', 'a2']);
+    // Honest base scores remain intact (never overwritten by the diversity penalty).
+    const baseScores = new Map(baseline.map((r) => [r.book.id, r.score]));
+    for (const r of diversified) expect(r.score).toBe(baseScores.get(r.book.id));
+  });
+
+  it('diversity.episodicSeries exempts episodic series from series repetition penalty', () => {
+    const e1 = seedCustomBook({ id: 'e1', title: 'E1', author: 'Author 1', series: 'Key West Capers', seriesSequence: 1 });
+    const e2 = seedCustomBook({ id: 'e2', title: 'E2', author: 'Author 2', series: 'key west capers', seriesSequence: 2 });
+    const s1 = seedCustomBook({ id: 's1', title: 'S1', author: 'Author 3', series: null, seriesSequence: null });
+    const store = new EmbeddingStore([
+      { bookId: 'e1', model: 'm', cardHash: 'h1', vector: new Float32Array([1, 0]) },
+      { bookId: 'e2', model: 'm', cardHash: 'h2', vector: new Float32Array([0.99, Math.sqrt(1 - 0.99 * 0.99)]) },
+      { bookId: 's1', model: 'm', cardHash: 'h3', vector: new Float32Array([0.95, Math.sqrt(1 - 0.95 * 0.95)]) },
+    ]);
+
+    const results = rankBooks(
+      {
+        candidates: [e1, e2, s1],
+        queryVector: new Float32Array([1, 0]),
+        store,
+        diversity: { authorPenalty: 0, seriesPenalty: 0.07, episodicSeries: ['Key West Capers'] },
+      },
+      db
+    );
+    expect(ids(results)).toEqual(['e1', 'e2', 's1']);
+  });
+
+  it('seriesOrder favors Book 1 for unstarted series, next unread for started series, and exempts episodic series', () => {
+    const b1 = seedCustomBook({ id: 's-1', title: 'Book 1', series: 'Chronicle', seriesSequence: 1 });
+    const b2 = seedCustomBook({ id: 's-2', title: 'Book 2', series: 'Chronicle', seriesSequence: 2 });
+    const b3 = seedCustomBook({ id: 's-3', title: 'Book 3', series: 'Chronicle', seriesSequence: 3 });
+    const b0 = seedCustomBook({ id: 's-0', title: 'Prequel', series: 'Chronicle', seriesSequence: 0.5 });
+    const b4 = seedCustomBook({ id: 's-4', title: 'Book 4', series: 'Chronicle', seriesSequence: 4 });
+    const ep = seedCustomBook({ id: 'ep-9', title: 'Ep 9', series: 'Discworld', seriesSequence: 9 });
+
+    const unstarted = rankBooks(
+      {
+        candidates: [b3, b0, b1, ep],
+        seriesOrder: { entryBonus: 0.015, lateEntryPenalty: 0.035, episodicSeries: ['discworld'] },
+      },
+      db
+    );
+    // All equal base scores (0.05): Book 1 gets +0.015 (0.065), prequel & episodic stay 0.05, Book 3 gets -0.035 (0.015).
+    expect(ids(unstarted)).toEqual(['s-1', 'ep-9', 's-0', 's-3']);
+
+    const started = rankBooks(
+      {
+        candidates: [b1, b2, b3, b4],
+        seriesOrder: {
+          entryBonus: 0.015,
+          lateEntryPenalty: 0.035,
+          completedBooks: [b1, b2],
+        },
+      },
+      db
+    );
+    // Completed 1 & 2 -> next unread is 3 (+0.015), 1 & 2 are neutral (0), 4 is late (-0.035).
+    expect(ids(started)).toEqual(['s-3', 's-1', 's-2', 's-4']);
+  });
+
+  it('diversity handles edge cases: windowSize 0, zero/negative/NaN penalties, null authors, and deterministic tiebreaks', () => {
+    const a1 = seedCustomBook({ id: 'z-1', title: 'Z1', author: '   ', series: null, seriesSequence: null });
+    const a2 = seedCustomBook({ id: 'a-1', title: 'A1', author: 'Same', series: 'S', seriesSequence: null });
+    const a3 = seedCustomBook({ id: 'b-1', title: 'B1', author: 'Same', series: 'S', seriesSequence: null });
+    const candidates = [a1, a2, a3];
+
+    const zeroWindow = rankBooks({ candidates, diversity: { windowSize: 0 } }, db);
+    expect(ids(zeroWindow)).toEqual(['a-1', 'b-1', 'z-1']);
+
+    const zeroPenalty = rankBooks({ candidates, diversity: { authorPenalty: 0, seriesPenalty: 0 } }, db);
+    expect(ids(zeroPenalty)).toEqual(['a-1', 'b-1', 'z-1']);
+
+    const negativePenalty = rankBooks(
+      { candidates, diversity: { authorPenalty: -1, seriesPenalty: -2 } },
+      db
+    );
+    expect(ids(negativePenalty)).toEqual(['a-1', 'b-1', 'z-1']);
+
+    // Non-finite seriesPenalty falls back to DEFAULT_SERIES_PENALTY (0.07), still spreading series S.
+    const nanPenalty = rankBooks(
+      { candidates, diversity: { authorPenalty: -1, seriesPenalty: Number.NaN } },
+      db
+    );
+    expect(ids(nanPenalty)).toEqual(['a-1', 'z-1', 'b-1']);
+
+    // Blank authors (`z-1`, `z-2`) are never penalized for matching another blank author.
+    const z2 = seedCustomBook({ id: 'z-2', title: 'Z2', author: '', series: null, seriesSequence: null });
+    const spread = rankBooks({ candidates: [a1, a2, a3, z2], diversity: { authorPenalty: 0.05, seriesPenalty: 0.07 } }, db);
+    expect(ids(spread)).toEqual(['a-1', 'z-1', 'z-2', 'b-1']);
+  });
+
+  it('seriesOrder clamps negative/zero/fractional completed sequences and honors episodicSeries on started series', () => {
+    const b1 = seedCustomBook({ id: 'sq-1', title: 'Book 1', series: 'Arc', seriesSequence: 1 });
+    const b2 = seedCustomBook({ id: 'sq-2', title: 'Book 2', series: 'Arc', seriesSequence: 2 });
+    const b3 = seedCustomBook({ id: 'sq-3', title: 'Book 3', series: 'Arc', seriesSequence: 3 });
+    const negPrequel = seedCustomBook({ id: 'sq-neg', title: 'Neg', series: 'Arc', seriesSequence: -1 });
+    const ep1 = seedCustomBook({ id: 'ep-1', title: 'Ep 1', series: '  Episodic  ', seriesSequence: 1 });
+    const ep4 = seedCustomBook({ id: 'ep-4', title: 'Ep 4', series: 'episodic', seriesSequence: 4 });
+
+    // Negative completed sequence clamps to 0 -> next unread is Book 1 (never penalizes Book 1).
+    const afterNeg = rankBooks(
+      { candidates: [b1, b2], seriesOrder: { completedBooks: [negPrequel] } },
+      db
+    );
+    expect(ids(afterNeg)).toEqual(['sq-1', 'sq-2']);
+
+    // Fractional completed sequence 1.5 -> floor(1.5)+1 = 2.
+    const b15 = seedCustomBook({ id: 'sq-15', title: 'Book 1.5', series: 'Arc', seriesSequence: 1.5 });
+    const afterFrac = rankBooks(
+      { candidates: [b1, b2, b3], seriesOrder: { completedBooks: [b15] } },
+      db
+    );
+    expect(ids(afterFrac)).toEqual(['sq-2', 'sq-1', 'sq-3']);
+
+    // Completed 0 -> floor(0)+1 = 1.
+    const b0 = seedCustomBook({ id: 'sq-0', title: 'Book 0', series: 'Arc', seriesSequence: 0 });
+    const afterZero = rankBooks(
+      { candidates: [b1, b2], seriesOrder: { completedBooks: [b0] } },
+      db
+    );
+    expect(ids(afterZero)).toEqual(['sq-1', 'sq-2']);
+
+    // Episodic series stays neutral even after a completed volume and with whitespace padding.
+    const afterEp = rankBooks(
+      {
+        candidates: [ep1, ep4],
+        seriesOrder: { completedBooks: [ep1], episodicSeries: ['  EPISODIC '] },
+      },
+      db
+    );
+    expect(afterEp[0]!.score).toBe(afterEp[1]!.score);
+    expect(ids(afterEp)).toEqual(['ep-1', 'ep-4']);
+  });
+
+  it('diversifyRanked breaks equal effective-score ties by higher raw score before book.id', () => {
+    const a1 = seedCustomBook({ id: 't-a1', title: 'A1', author: 'Same', series: null, seriesSequence: null });
+    const b1 = seedCustomBook({ id: 't-b1', title: 'B1', author: 'Other', series: null, seriesSequence: null });
+    // t-a1: score 1.0, z-a2: score 0.55, t-b1: score 0.50; authorPenalty 0.05 -> z-a2 effective 0.50 === t-b1 effective 0.50.
+    // z-a2 has higher raw score (0.55 > 0.50), so it wins the tiebreak even though its id sorts after t-b1.
+    const a2Late = seedCustomBook({ id: 'z-a2', title: 'A2 Late', author: 'Same', series: null, seriesSequence: null });
+    const results = rankBooks(
+      {
+        candidates: [a1, a2Late, b1],
+        weights: { semantic: 0, tag: 0, reception: 1, taste: 0 },
+        receptionPrior: (b) => (b.id === 't-a1' ? 1 : b.id === 'z-a2' ? 0.55 : 0.5),
+        diversity: { authorPenalty: 0.05, seriesPenalty: 0 },
+      },
+      db
+    );
+    expect(ids(results)).toEqual(['t-a1', 'z-a2', 't-b1']);
+  });
+
+  it('seriesOrder clamps final score into [0,1] and ignores non-finite sequences', () => {
+    const valid = seedCustomBook({ id: 'v1', title: 'V1', series: 'Saga', seriesSequence: 1 });
+    const late = seedCustomBook({ id: 'v3', title: 'V3', series: 'Saga', seriesSequence: 3 });
+    const nanSeq = seedCustomBook({ id: 'v2', title: 'V2', series: 'Saga', seriesSequence: Number.NaN });
+
+    const high = rankBooks(
+      {
+        candidates: [valid, nanSeq],
+        weights: { semantic: 0, tag: 0, reception: 1, taste: 0 },
+        receptionPrior: () => 1,
+        seriesOrder: { entryBonus: 0.5, lateEntryPenalty: 0.5 },
+      },
+      db
+    );
+    expect(high.find((r) => r.book.id === 'v1')!.score).toBe(1);
+    expect(high.find((r) => r.book.id === 'v2')!.score).toBe(1);
+
+    const low = rankBooks(
+      {
+        candidates: [late],
+        weights: { semantic: 0, tag: 0, reception: 1, taste: 0 },
+        receptionPrior: () => 0,
+        seriesOrder: { entryBonus: 0.5, lateEntryPenalty: 0.5 },
+      },
+      db
+    );
+    expect(low[0]!.score).toBe(0);
+  });
+});

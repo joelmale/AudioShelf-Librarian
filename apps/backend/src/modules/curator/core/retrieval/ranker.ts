@@ -153,6 +153,28 @@ export interface PreferredTag {
   synonyms?: readonly string[];
 }
 
+export interface DiversityOptions {
+  /** Additive penalty per prior selected book by the same normalized author. Default 0.05. */
+  authorPenalty?: number;
+  /** Additive penalty per prior selected book in the same normalized series. Default 0.07. */
+  seriesPenalty?: number;
+  /** Number of leading slots to diversify greedily; remainder stays in score order. Default 20. */
+  windowSize?: number;
+  /** Series names treated as episodic (exempt from series-repetition penalty). */
+  episodicSeries?: readonly string[];
+}
+
+export interface SeriesOrderOptions {
+  /** Additive bonus for Book 1 (unstarted series) or the immediate next unread volume. Default 0.015. */
+  entryBonus?: number;
+  /** Additive penalty for unstarted late entries (sequence > 1) or skipped volumes beyond next unread. Default 0.035. */
+  lateEntryPenalty?: number;
+  /** Completed books used to compute the next unread sequence per series. */
+  completedBooks?: readonly Book[];
+  /** Series names treated as episodic (exempt from sequence bonus/demotion). */
+  episodicSeries?: readonly string[];
+}
+
 export interface RankInput {
   /** Already hard-filtered by `db.queryBooks` — see the module docblock. */
   candidates: Book[];
@@ -174,6 +196,10 @@ export interface RankInput {
    * disliked one. See `core/feedback/tasteProfile.ts`.
    */
   tastePrior?: (book: Book) => number | null;
+  /** Optional greedy MMR-style author/series diversification over the leading window. */
+  diversity?: DiversityOptions;
+  /** Optional series-order tiebreaker favoring Book 1 or the next unread volume. */
+  seriesOrder?: SeriesOrderOptions;
 }
 
 export interface RankScoreComponents {
@@ -185,7 +211,7 @@ export interface RankScoreComponents {
 
 export interface RankedBook {
   book: Book;
-  /** Final blended score. In [0,1] whenever `weights` sum to <= 1 (true of `DEFAULT_WEIGHTS`). */
+  /** Final blended score, including the clamped `seriesOrder` adjustment when enabled (while `components` stays the raw component breakdown). In [0,1] whenever `weights` sum to <= 1 (true of `DEFAULT_WEIGHTS`). */
   score: number;
   components: RankScoreComponents;
   /** Which `preferredTags` this book actually carries — drives "Why this?" in the UI. */
@@ -206,6 +232,12 @@ const NEUTRAL_RECEPTION = 0.5;
  *  "we have not learned this yet" must not read as "disliked". */
 const NEUTRAL_TASTE = 0.5;
 
+const DEFAULT_AUTHOR_PENALTY = 0.05;
+const DEFAULT_SERIES_PENALTY = 0.07;
+const DEFAULT_DIVERSITY_WINDOW = 20;
+const DEFAULT_ENTRY_BONUS = 0.015;
+const DEFAULT_LATE_ENTRY_PENALTY = 0.035;
+
 /** Plain codepoint comparator — never `localeCompare` (ICU collation is not
  *  guaranteed to match across Node builds/environments; see bookCard.ts). */
 function compareCodepoint(a: string, b: string): number {
@@ -214,6 +246,128 @@ function compareCodepoint(a: string, b: string): number {
 
 function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
+}
+
+function normalizeKey(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null;
+  const normalized = value.trim().toLowerCase();
+  return normalized.length > 0 ? normalized : null;
+}
+
+function nonNegativeFinite(value: number | undefined, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(0, value);
+}
+
+function buildEpisodicSet(names: readonly string[] | undefined): Set<string> {
+  const result = new Set<string>();
+  for (const name of names ?? []) {
+    const key = normalizeKey(name);
+    if (key) result.add(key);
+  }
+  return result;
+}
+
+function buildMaxCompletedBySeries(books: readonly Book[] | undefined): Map<string, number> {
+  const maxBySeries = new Map<string, number>();
+  for (const book of books ?? []) {
+    const key = normalizeKey(book.series);
+    if (!key || book.seriesSequence === null || !Number.isFinite(book.seriesSequence)) continue;
+    const prev = maxBySeries.get(key);
+    if (prev === undefined || book.seriesSequence > prev) {
+      maxBySeries.set(key, book.seriesSequence);
+    }
+  }
+  return maxBySeries;
+}
+
+function seriesOrderAdjustment(
+  book: Book,
+  options: SeriesOrderOptions,
+  maxCompletedBySeries: ReadonlyMap<string, number>,
+  episodicSet: ReadonlySet<string>
+): number {
+  const seriesKey = normalizeKey(book.series);
+  if (!seriesKey || book.seriesSequence === null || !Number.isFinite(book.seriesSequence)) return 0;
+  if (episodicSet.has(seriesKey)) return 0;
+
+  const seq = book.seriesSequence;
+  const entryBonus = nonNegativeFinite(options.entryBonus, DEFAULT_ENTRY_BONUS);
+  const lateEntryPenalty = nonNegativeFinite(options.lateEntryPenalty, DEFAULT_LATE_ENTRY_PENALTY);
+
+  if (maxCompletedBySeries.has(seriesKey)) {
+    const maxCompleted = Math.max(0, maxCompletedBySeries.get(seriesKey)!);
+    const nextSeq = Math.floor(maxCompleted) + 1;
+    if (seq === nextSeq) return entryBonus;
+    if (seq > nextSeq) return -lateEntryPenalty;
+    return 0;
+  }
+
+  if (seq === 1) return entryBonus;
+  if (seq > 1) return -lateEntryPenalty;
+  return 0;
+}
+
+function diversifyRanked(
+  ranked: readonly RankedBook[],
+  options: DiversityOptions
+): RankedBook[] {
+  const authorPenalty = nonNegativeFinite(options.authorPenalty, DEFAULT_AUTHOR_PENALTY);
+  const seriesPenalty = nonNegativeFinite(options.seriesPenalty, DEFAULT_SERIES_PENALTY);
+  const windowSize = Math.min(
+    ranked.length,
+    Math.max(0, Math.floor(nonNegativeFinite(options.windowSize, DEFAULT_DIVERSITY_WINDOW)))
+  );
+  if (windowSize <= 1 || (authorPenalty === 0 && seriesPenalty === 0)) {
+    return [...ranked];
+  }
+
+  const episodicSet = buildEpisodicSet(options.episodicSeries);
+  const remaining = [...ranked];
+  const selected: RankedBook[] = [];
+  const authorCounts = new Map<string, number>();
+  const seriesCounts = new Map<string, number>();
+
+  for (let slot = 0; slot < windowSize; slot += 1) {
+    let bestIndex = 0;
+    let bestEffective = -Infinity;
+    let bestScore = -Infinity;
+    let bestId = '';
+
+    for (let i = 0; i < remaining.length; i += 1) {
+      const item = remaining[i]!;
+      const authorKey = normalizeKey(item.book.author);
+      const seriesKey = normalizeKey(item.book.series);
+      const authorCount = authorKey ? (authorCounts.get(authorKey) ?? 0) : 0;
+      const seriesCount = seriesKey && !episodicSet.has(seriesKey) ? (seriesCounts.get(seriesKey) ?? 0) : 0;
+      const effective = item.score - authorCount * authorPenalty - seriesCount * seriesPenalty;
+
+      if (
+        i === 0 ||
+        effective > bestEffective ||
+        (effective === bestEffective && item.score > bestScore) ||
+        (effective === bestEffective && item.score === bestScore && compareCodepoint(item.book.id, bestId) < 0)
+      ) {
+        bestIndex = i;
+        bestEffective = effective;
+        bestScore = item.score;
+        bestId = item.book.id;
+      }
+    }
+
+    const [picked] = remaining.splice(bestIndex, 1);
+    if (!picked) break;
+    selected.push(picked);
+
+    const pickedAuthor = normalizeKey(picked.book.author);
+    if (pickedAuthor) authorCounts.set(pickedAuthor, (authorCounts.get(pickedAuthor) ?? 0) + 1);
+    const pickedSeries = normalizeKey(picked.book.series);
+    if (pickedSeries && !episodicSet.has(pickedSeries)) {
+      seriesCounts.set(pickedSeries, (seriesCounts.get(pickedSeries) ?? 0) + 1);
+    }
+  }
+
+  return [...selected, ...remaining];
 }
 
 function sourceFactor(source: TagSource): number {
@@ -314,6 +468,10 @@ export function rankBooks(input: RankInput, db: CuratorDb): RankedBook[] {
     for (const [bookId, cosine] of raw) semanticScores.set(bookId, clamp01(cosine));
   }
 
+  const seriesOrder = input.seriesOrder;
+  const maxCompletedBySeries = seriesOrder ? buildMaxCompletedBySeries(seriesOrder.completedBooks) : null;
+  const seriesOrderEpisodic = seriesOrder ? buildEpisodicSet(seriesOrder.episodicSeries) : null;
+
   const ranked: RankedBook[] = input.candidates.map((book) => {
     const semantic = semanticActive ? (semanticScores.get(book.id) ?? 0) : 0;
 
@@ -333,10 +491,13 @@ export function rankBooks(input: RankInput, db: CuratorDb): RankedBook[] {
     const rawTaste = input.tastePrior ? input.tastePrior(book) : null;
     const taste = rawTaste === null ? NEUTRAL_TASTE : clamp01(rawTaste);
 
-    const score = weights.semantic * semantic
+    const baseScore = weights.semantic * semantic
       + weights.tag * tag
       + weights.reception * reception
       + weights.taste * taste;
+    const score = seriesOrder && maxCompletedBySeries && seriesOrderEpisodic
+      ? clamp01(baseScore + seriesOrderAdjustment(book, seriesOrder, maxCompletedBySeries, seriesOrderEpisodic))
+      : baseScore;
 
     return {
       book,
@@ -350,6 +511,10 @@ export function rankBooks(input: RankInput, db: CuratorDb): RankedBook[] {
     if (b.score !== a.score) return b.score - a.score;
     return compareCodepoint(a.book.id, b.book.id);
   });
+
+  if (input.diversity !== undefined) {
+    return diversifyRanked(ranked, input.diversity);
+  }
 
   return ranked;
 }
