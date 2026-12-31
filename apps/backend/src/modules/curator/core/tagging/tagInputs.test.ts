@@ -159,3 +159,16 @@ describe('proposal round-trip', () => {
     expect(parsed).toEqual([{ tag: 'ai', category: 'theme', confidence: 0.7 }]);
   });
 });
+
+describe('tagComposeHash genre and guardrail sensitivity', () => {
+  it('changes when genres change and stays invariant to genre ordering', () => {
+    const vocab = vocabularyFingerprint([]);
+    const a = tagComposeHash({ ...BOOK, genres: ['Fantasy', 'Adventure'] }, [], vocab, []);
+    const b = tagComposeHash({ ...BOOK, genres: ['adventure', 'fantasy'] }, [], vocab, []);
+    const c = tagComposeHash({ ...BOOK, genres: ['Nature'] }, [], vocab, []);
+    const d = tagComposeHash({ ...BOOK, genres: ['Fantasy', 'Adventure'], title: 'Starship Spire' }, [], vocab, []);
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+    expect(a).not.toBe(d);
+  });
+});

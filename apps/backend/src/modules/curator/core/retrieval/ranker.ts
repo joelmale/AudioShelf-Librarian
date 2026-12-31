@@ -115,6 +115,7 @@
  * real library and records real vibe queries as the regression suite.
  */
 import type { CuratorDb } from '../db.js';
+import { moodSynonymsFor } from '../tagging/precisionGuardrails.js';
 import type { EmbeddingStore } from './embeddings.js';
 import type { Book, BookTag, TagCategory, TagSource } from '../types.js';
 
@@ -148,6 +149,8 @@ export interface PreferredTag {
   category?: TagCategory;
   /** Relative importance within the tag component. Default 1. */
   weight?: number;
+  /** Equivalent fallback tags evaluated inside the same weight slot (no denominator inflation). */
+  synonyms?: readonly string[];
 }
 
 export interface RankInput {
@@ -193,6 +196,9 @@ export interface RankedBook {
  *  module docblock for the reasoning. */
 const LLM_OPEN_CONFIDENCE_FACTOR = 0.5;
 
+/** Synonym matches credit slightly less than an exact tag match without diluting exact scores. */
+const SYNONYM_MATCH_FACTOR = 0.85;
+
 /** Neutral score for an unknown reception prior. See the module docblock. */
 const NEUTRAL_RECEPTION = 0.5;
 
@@ -236,7 +242,44 @@ function scoreTagList(
     );
     if (hit) {
       numerator += weight * hit.confidence * sourceFactor(hit.source);
-      matched.push(want.tag);
+      if (!matched.includes(want.tag)) matched.push(want.tag);
+      continue;
+    }
+
+    const normalizedWantTag = want.tag.trim().toLowerCase();
+    const candidates: Array<{ tag: string; requiredCategory: TagCategory | undefined }> = [];
+    const seenCandidates = new Set<string>();
+    for (const synonym of want.synonyms ?? []) {
+      const norm = synonym.trim().toLowerCase();
+      if (!norm || norm === normalizedWantTag || seenCandidates.has(`explicit:${norm}`)) continue;
+      seenCandidates.add(`explicit:${norm}`);
+      candidates.push({ tag: norm, requiredCategory: want.category });
+    }
+    if (want.category === undefined || want.category === 'mood') {
+      for (const synonym of moodSynonymsFor(want.tag)) {
+        if (synonym === normalizedWantTag || seenCandidates.has(`mood:${synonym}`)) continue;
+        seenCandidates.add(`mood:${synonym}`);
+        // Auto-injected mood synonyms must strictly stay inside category='mood'.
+        candidates.push({ tag: synonym, requiredCategory: 'mood' });
+      }
+    }
+
+    let bestSynonym: { tag: string; value: number } | null = null;
+    for (const candidate of candidates) {
+      const synHit = bookTags.find(
+        (t) =>
+          t.tag === candidate.tag &&
+          (candidate.requiredCategory === undefined || t.category === candidate.requiredCategory),
+      );
+      if (!synHit) continue;
+      const value = weight * synHit.confidence * sourceFactor(synHit.source) * SYNONYM_MATCH_FACTOR;
+      if (!bestSynonym || value > bestSynonym.value) {
+        bestSynonym = { tag: synHit.tag, value };
+      }
+    }
+    if (bestSynonym) {
+      numerator += bestSynonym.value;
+      if (!matched.includes(bestSynonym.tag)) matched.push(bestSynonym.tag);
     }
   }
 
