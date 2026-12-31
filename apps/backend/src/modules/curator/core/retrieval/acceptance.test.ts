@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { CuratorDb } from '../db.js';
 import type { Book, BookEmbedding, BookTag, TagCategory, TagSource } from '../types.js';
 import {
+  applyHardFilters,
   evaluateExpectations,
   parseAcceptanceQueryFile,
   matchesSqliteLike,
@@ -220,5 +221,18 @@ describe('acceptance harness', () => {
     // so personalization contributes exactly nothing to an acceptance run.
     expect(report.queries[0]!.runs[0]!.rankings[0]!.components).toEqual({ semantic: 1, tag: 0, reception: 0.5, taste: 0.5 });
     expect(report.queries[0]!.runs[0]!.topGaps[0]).toBeCloseTo(0.2);
+  });
+});
+
+describe('effective standalone series filtering', () => {
+  it('treats self-titled standalones as standalone while keeping sibling series in-series', () => {
+    const solo = { ...book('solo'), title: 'Solaris', series: 'Solaris', seriesSequence: null };
+    const dune1 = { ...book('dune-1'), title: 'Dune', series: 'Dune', seriesSequence: null };
+    const dune2 = { ...book('dune-2'), title: 'Dune Messiah', series: 'Dune', seriesSequence: 2 };
+    const library = [solo, dune1, dune2];
+    const tags = new Map<string, BookTag[]>();
+
+    expect(applyHardFilters(library, tags, { series: 'standalone' }).map((b) => b.id)).toEqual(['solo']);
+    expect(applyHardFilters(library, tags, { series: 'in-series' }).map((b) => b.id)).toEqual(['dune-1', 'dune-2']);
   });
 });

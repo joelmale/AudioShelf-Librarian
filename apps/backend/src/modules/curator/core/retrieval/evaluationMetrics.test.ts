@@ -187,25 +187,60 @@ describe('detectHardFilterViolations', () => {
 });
 
 describe('detectDuplicateEditions', () => {
-  it('detects normalized title/author duplicates including edition markers and diacritics', () => {
+  it('detects normalized title/author duplicates as confirmed even when IDs are missing or match', () => {
     const books = [
-      makeBook({ id: 'a', title: 'Salt & Alibi', author: 'Élodie Penn' }),
+      makeBook({ id: 'a', title: 'Salt & Alibi', author: 'Élodie Penn', asin: 'B0SAME' }),
       makeBook({ id: 'b', title: 'Distinct Book', author: 'Other Author' }),
       makeBook({ id: 'c', title: 'salt and alibi', author: 'Other' }),
-      makeBook({ id: 'd', title: 'Salt & Alibi (Unabridged)', author: 'Elodie Penn' }),
+      makeBook({ id: 'd', title: 'Salt & Alibi (Unabridged)', author: 'Elodie Penn', asin: 'B0SAME' }),
     ];
     const report = detectDuplicateEditions(books, 5);
     expect(report.duplicateCount).toBe(1);
+    expect(report.confirmedCount).toBe(1);
+    expect(report.maybeCount).toBe(0);
     expect(report.pairs[0]).toMatchObject({
       firstBookId: 'a',
       firstRank: 1,
       secondBookId: 'd',
       secondRank: 4,
+      confidence: 'confirmed',
+      matchedSignals: ['normalized-title-author', 'asin'],
       reason: 'normalized-title-author',
     });
   });
 
-  it('detects ASIN and ISBN collisions when titles differ', () => {
+  it('detects normalized title/author duplicates as confirmed with missing IDs and upgrades maybe to confirmed', () => {
+    const missingIdBooks = [
+      makeBook({ id: 'm1', title: 'Quiet Harbor', author: 'A. Writer', asin: null, isbn: null }),
+      makeBook({ id: 'm2', title: 'Quiet Harbor (Abridged)', author: 'A. Writer', asin: null, isbn: null }),
+    ];
+    const missingIdReport = detectDuplicateEditions(missingIdBooks, 5);
+    expect(missingIdReport.duplicateCount).toBe(1);
+    expect(missingIdReport.confirmedCount).toBe(1);
+    expect(missingIdReport.maybeCount).toBe(0);
+    expect(missingIdReport.pairs[0]).toMatchObject({
+      confidence: 'confirmed',
+      matchedSignals: ['normalized-title-author'],
+    });
+
+    // Rank 3 shares ISBN with rank 1 (maybe) AND title/author with rank 2 (confirmed) -> must pick confirmed.
+    const upgradeBooks = [
+      makeBook({ id: 'u1', title: 'Different Title', author: 'Other', isbn: '9780000000001' }),
+      makeBook({ id: 'u2', title: 'Target Book', author: 'Same Author', isbn: null }),
+      makeBook({ id: 'u3', title: 'Target Book (Unabridged)', author: 'Same Author', isbn: '9780000000001' }),
+    ];
+    const upgradeReport = detectDuplicateEditions(upgradeBooks, 5);
+    expect(upgradeReport.duplicateCount).toBe(1);
+    expect(upgradeReport.maybeCount).toBe(0);
+    expect(upgradeReport.pairs[0]).toMatchObject({
+      firstBookId: 'u2',
+      secondBookId: 'u3',
+      confidence: 'confirmed',
+      matchedSignals: ['normalized-title-author'],
+    });
+  });
+
+  it('flags ASIN and ISBN collisions on distinct titles as maybe and deduplicates canonical pairs', () => {
     const books = [
       makeBook({ id: 'asin-1', title: 'Title Alpha', author: 'One', asin: 'B0123-XYZ' }),
       makeBook({ id: 'asin-2', title: 'Title Beta', author: 'Two', asin: 'b0123xyz' }),
@@ -213,8 +248,20 @@ describe('detectDuplicateEditions', () => {
       makeBook({ id: 'isbn-2', title: 'Title Delta', author: 'Four', isbn: '9780123456789' }),
     ];
     const report = detectDuplicateEditions(books, 5);
-    expect(report.duplicateCount).toBe(2);
+    expect(report.duplicateCount).toBe(0);
+    expect(report.confirmedCount).toBe(0);
+    expect(report.maybeCount).toBe(2);
     expect(report.pairs.map((pair) => pair.reason)).toEqual(['asin', 'isbn']);
+    expect(report.pairs.every((pair) => pair.confidence === 'maybe')).toBe(true);
+
+    // Degenerate repeated book IDs must not repeat the same canonical pair.
+    const degenerate = [
+      makeBook({ id: 'a', title: 'Same', author: 'Author' }),
+      makeBook({ id: 'b', title: 'Same (Unabridged)', author: 'Author' }),
+      makeBook({ id: 'a', title: 'Same', author: 'Author' }),
+      makeBook({ id: 'b', title: 'Same (Unabridged)', author: 'Author' }),
+    ];
+    expect(detectDuplicateEditions(degenerate, 5).pairs).toHaveLength(1);
   });
 
   it('ignores duplicate editions beyond topN boundary', () => {
@@ -226,7 +273,12 @@ describe('detectDuplicateEditions', () => {
       makeBook({ id: '5', title: 'Five', author: 'E' }),
       makeBook({ id: '6', title: 'One (Unabridged)', author: 'A' }),
     ];
-    expect(detectDuplicateEditions(books, 5)).toEqual({ duplicateCount: 0, pairs: [] });
+    expect(detectDuplicateEditions(books, 5)).toEqual({
+      duplicateCount: 0,
+      confirmedCount: 0,
+      maybeCount: 0,
+      pairs: [],
+    });
     expect(detectDuplicateEditions(books, 6).duplicateCount).toBe(1);
   });
 
@@ -235,7 +287,12 @@ describe('detectDuplicateEditions', () => {
       makeBook({ id: 'jp-1', title: '三体', author: '劉慈欣' }),
       makeBook({ id: 'jp-2', title: 'こころ', author: '夏目漱石' }),
     ];
-    expect(detectDuplicateEditions(books, 5)).toEqual({ duplicateCount: 0, pairs: [] });
+    expect(detectDuplicateEditions(books, 5)).toEqual({
+      duplicateCount: 0,
+      confirmedCount: 0,
+      maybeCount: 0,
+      pairs: [],
+    });
   });
 });
 
@@ -278,6 +335,24 @@ describe('detectSeriesOrderMistakes', () => {
     ];
     const report = detectSeriesOrderMistakes(ranked, { topN: 5, completedBooks: completed });
     expect(report.mistakes).toEqual([]);
+  });
+
+  it('skips episodic series (including out-of-order pairs) while still flagging strict sequential series', () => {
+    const ranked = [
+      makeBook({ id: 'kw10', title: 'Tropical Swap', series: 'Key West Capers', seriesSequence: 10 }),
+      makeBook({ id: 'kw2', title: 'Scavenger Reef', series: 'Key West Capers', seriesSequence: 2 }),
+      makeBook({ id: 'ev4', title: 'The Swarm', series: 'Enderverse', seriesSequence: 4 }),
+    ];
+    const report = detectSeriesOrderMistakes(ranked, {
+      topN: 5,
+      episodicSeries: ['key west capers'],
+    });
+    expect(report.mistakeCount).toBe(1);
+    expect(report.mistakes[0]).toMatchObject({
+      bookId: 'ev4',
+      reason: 'non-entry-starting-point',
+      expectedNextSequence: 1,
+    });
   });
 
   it('flags a later volume outranking an earlier volume within top-N', () => {
@@ -354,6 +429,31 @@ describe('measureRelevanceMetrics', () => {
       (2 ** 2 - 1) / Math.log2(3) +
       (2 ** 1 - 1) / Math.log2(4) +
       (2 ** 0 - 1) / Math.log2(5);
+    expect(result.ndcgAt5).toBeCloseTo(expectedDcg / expectedIdcg, 4);
+  });
+
+  it('supports 0.5-step grades with exact non-ideal Relevance@5, Precision@5, and NDCG@5 math', () => {
+    const grades = { a: 0.5 as const, b: 2 as const, c: 1.5 as const, d: 1 as const, e: 0 as const };
+    const result = measureRelevanceMetrics(['a', 'b', 'c', 'd', 'e'], grades, {
+      topN: 5,
+      judgmentSource: 'human-reviewed',
+    });
+    const expectedDcg =
+      (2 ** 0.5 - 1) / Math.log2(2) +
+      (2 ** 2 - 1) / Math.log2(3) +
+      (2 ** 1.5 - 1) / Math.log2(4) +
+      (2 ** 1 - 1) / Math.log2(5) +
+      (2 ** 0 - 1) / Math.log2(6);
+    const expectedIdcg =
+      (2 ** 2 - 1) / Math.log2(2) +
+      (2 ** 1.5 - 1) / Math.log2(3) +
+      (2 ** 1 - 1) / Math.log2(4) +
+      (2 ** 0.5 - 1) / Math.log2(5) +
+      (2 ** 0 - 1) / Math.log2(6);
+    expect(result.relevanceAt5).toBeCloseTo(1.0, 4);
+    expect(result.precisionAt5).toBeCloseTo(0.2, 4);
+    expect(result.firstAppealingRank).toBe(2);
+    expect(result.mrr).toBe(0.5);
     expect(result.ndcgAt5).toBeCloseTo(expectedDcg / expectedIdcg, 4);
   });
 
@@ -502,5 +602,22 @@ describe('evaluateRankingConfigurations', () => {
     expect(report.configs[0]!.queries[0]!.automated.seriesOrderMistakes.mistakes).toMatchObject([
       { bookId: 's4', reason: 'skipped-prior-volumes', expectedNextSequence: 3 },
     ]);
+  });
+});
+
+describe('effective standalone hard-filter violation detection', () => {
+  it('accepts self-titled standalones and flags self-titled Book 1s when multiBookSeries is provided', () => {
+    const solo = makeBook({ id: 'solo', title: 'Solaris', series: 'Solaris', seriesSequence: null });
+    const dune1 = makeBook({ id: 'dune-1', title: 'Dune', series: 'Dune', seriesSequence: null });
+    const dune2 = makeBook({ id: 'dune-2', title: 'Dune Messiah', series: 'Dune', seriesSequence: 2 });
+    const tags = new Map<string, BookTag[]>();
+    const multiBookSeries = new Set(['dune']);
+
+    // Even when rankedBooks omits dune-2, explicit multiBookSeries catches dune-1.
+    const standaloneReport = detectHardFilterViolations([solo, dune1], tags, { series: 'standalone' }, multiBookSeries);
+    expect(standaloneReport.violations.map((v) => v.bookId)).toEqual(['dune-1']);
+
+    const inSeriesReport = detectHardFilterViolations([solo, dune1, dune2], tags, { series: 'in-series' }, multiBookSeries);
+    expect(inSeriesReport.violations.map((v) => v.bookId)).toEqual(['solo']);
   });
 });

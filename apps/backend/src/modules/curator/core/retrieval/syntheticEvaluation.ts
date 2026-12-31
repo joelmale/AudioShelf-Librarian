@@ -1429,7 +1429,7 @@ export function formatEvaluationReportMarkdown(report: OfflineEvaluationReport):
     '',
     '## Ranking Configuration Comparison',
     '',
-    '| Config | Hard Violations | Dup Editions | Series Mistakes | Author Div | Rel@5 | NDCG@5 | Prec@5 | First Appealing | MRR | Unjudged/Top-5 | Expectations |',
+    '| Config | Hard Violations | Dup (Maybe) | Series Mistakes | Author Div | Rel@5 | NDCG@5 | Prec@5 | First Appealing | MRR | Unjudged/Top-5 | Expectations |',
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |',
   ];
 
@@ -1439,7 +1439,7 @@ export function formatEvaluationReportMarkdown(report: OfflineEvaluationReport):
         ? '—'
         : `${summary.totals.expectationsPassed}/${summary.totals.expectationsConfigured}`;
     lines.push(
-      `| \`${summary.config.id}\` | ${summary.totals.hardFilterViolations} | ${summary.totals.duplicateEditions} | ${summary.totals.seriesOrderMistakes} | ${summary.averages.authorDiversityRatio} | ${fmt(summary.averages.relevanceAt5)} | ${fmt(summary.averages.ndcgAt5)} | ${fmt(summary.averages.precisionAt5)} | ${fmt(summary.averages.firstAppealingRank)} | ${fmt(summary.averages.mrr)} | ${summary.totals.unjudgedInTop5} | ${expectations} |`
+      `| \`${summary.config.id}\` | ${summary.totals.hardFilterViolations} | ${summary.totals.duplicateEditions} (${summary.totals.maybeDuplicateEditions}) | ${summary.totals.seriesOrderMistakes} | ${summary.averages.authorDiversityRatio} | ${fmt(summary.averages.relevanceAt5)} | ${fmt(summary.averages.ndcgAt5)} | ${fmt(summary.averages.precisionAt5)} | ${fmt(summary.averages.firstAppealingRank)} | ${fmt(summary.averages.mrr)} | ${summary.totals.unjudgedInTop5} | ${expectations} |`
     );
   }
 

@@ -134,6 +134,7 @@ describe('librarian tool input schemas', () => {
     ['search_semantic', { query: 'q', weights: { semantic: 1, tag: 1, reception: 0 } }],
     ['search_semantic', { query: 'q', minDurationHours: 2, maxDurationHours: 1 }],
     ['search_semantic', { query: 'q', publishedFrom: 2025, publishedTo: 2024 }],
+    ['search_semantic', { query: 'q', diversify: 'yes' }],
     ['tag_coverage', { tags: [] }],
     ['tag_coverage', { tags: Array.from({ length: 51 }, () => ({ tag: 'x' })) }],
     ['tag_coverage', { tags: [{ tag: 'x', minConfidence: 1.1 }] }],
@@ -181,6 +182,37 @@ describe('search_library', () => {
 
     const long = callTool('search_library', deps(db), { minDurationHours: 10 });
     expect(long.books.map((b: { id: string }) => b.id)).toEqual(['s2']);
+  });
+
+  it('includes self-titled standalones and excludes self-titled Book 1s using full-library sibling context', async () => {
+    const db = makeDb();
+    // Self-titled standalone artifact (no siblings in library).
+    addBook(db, { id: 'self-solo', title: "Childhood's End", series: "Childhood's End", seriesSequence: null });
+    db.replaceBookTags('self-solo', [{ tag: 'sci-fi', category: 'genre', confidence: 0.9, source: 'vocab' }], Date.now());
+    // Genuine self-titled Book 1 whose sibling volume is NOT tagged 'sci-fi'.
+    addBook(db, { id: 'dune-1', title: 'Dune', series: 'Dune', seriesSequence: null });
+    db.replaceBookTags('dune-1', [{ tag: 'sci-fi', category: 'genre', confidence: 0.9, source: 'vocab' }], Date.now());
+    addBook(db, { id: 'dune-2', title: 'Dune Messiah', series: 'Dune', seriesSequence: 2 });
+
+    const libStandalone = callTool('search_library', deps(db), { tag: 'sci-fi', series: 'standalone' });
+    expect(libStandalone.books.map((b: { id: string }) => b.id)).toEqual(['self-solo']);
+
+    const libInSeries = callTool('search_library', deps(db), { tag: 'sci-fi', series: 'in-series' });
+    expect(libInSeries.books.map((b: { id: string }) => b.id)).toEqual(['dune-1']);
+
+    const semStandalone = await callTool('search_semantic', deps(db), {
+      query: 'classic sci-fi',
+      allTags: [{ tag: 'sci-fi', category: 'genre' }],
+      series: 'standalone',
+    });
+    expect(semStandalone.results.map((r: { book: { id: string } }) => r.book.id)).toEqual(['self-solo']);
+
+    const semInSeries = await callTool('search_semantic', deps(db), {
+      query: 'classic sci-fi',
+      allTags: [{ tag: 'sci-fi', category: 'genre' }],
+      series: 'in-series',
+    });
+    expect(semInSeries.results.map((r: { book: { id: string } }) => r.book.id)).toEqual(['dune-1']);
   });
 
   it('attaches libraryCoverage when coverage is materially low (via the shared coverage module)', () => {
@@ -661,6 +693,128 @@ describe('search_semantic', () => {
     const result = await callTool('search_semantic', deps(db), { query: 'anything' });
     expect(result.libraryCoverage).toBeDefined();
     expect(result.libraryCoverage.disclosure).toEqual(expect.any(String));
+  });
+
+  it('unwraps cached Hardcover EnrichmentPayload into the reception component instead of neutral 0.5', async () => {
+    const db = makeDb();
+    addBook(db, { id: 'hc1', title: 'Rated Book', author: 'Test Author' });
+    db.upsertExternalMetadata({
+      bookId: 'hc1',
+      provider: 'hardcover',
+      status: 'ok',
+      payload: {
+        raw: {
+          data: {
+            search: {
+              results: {
+                hits: [
+                  {
+                    document: {
+                      title: 'Rated Book',
+                      author_names: ['Test Author'],
+                      rating: 4.2,
+                      ratings_count: 900,
+                      genres: ['Science Fiction'],
+                      moods: ['adventurous'],
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        },
+        entities: [],
+        subjects: ['Science Fiction', 'adventurous'],
+      },
+      fetchedAt: Date.now(),
+    });
+
+    const result = await callTool('search_semantic', deps(db, ''), { query: 'anything' });
+    expect(result.results[0].components.reception).toBeCloseTo(0.84, 6);
+  });
+
+  it('spreads repeated authors by default, respects diversify: false, and disables authorPenalty when author filter is set', async () => {
+    const db = makeDb();
+    addBook(db, { id: 'a1', title: 'A1', author: 'Author A' });
+    addBook(db, { id: 'a2', title: 'A2', author: 'Author A' });
+    addBook(db, { id: 'a3', title: 'A3', author: 'Author A Jr.' });
+    addBook(db, { id: 'b1', title: 'B1', author: 'Author B' });
+    db.upsertBookEmbedding({ bookId: 'a1', model: 'stub-model', cardHash: 'h1', vector: new Float32Array([1, 0]) });
+    db.upsertBookEmbedding({ bookId: 'a2', model: 'stub-model', cardHash: 'h2', vector: new Float32Array([0.99, Math.sqrt(1 - 0.99 * 0.99)]) });
+    db.upsertBookEmbedding({ bookId: 'a3', model: 'stub-model', cardHash: 'h3', vector: new Float32Array([0.96, Math.sqrt(1 - 0.96 * 0.96)]) });
+    db.upsertBookEmbedding({ bookId: 'b1', model: 'stub-model', cardHash: 'h4', vector: new Float32Array([0.95, Math.sqrt(1 - 0.95 * 0.95)]) });
+    const fixedCreator: EmbeddingCreator = {
+      async create() {
+        return [new Float32Array([1, 0])];
+      },
+    };
+    const toolDeps = deps(db, 'stub-model', fixedCreator);
+
+    const diversified = await callTool('search_semantic', toolDeps, { query: 'placeholder' });
+    expect(diversified.results.map((r: any) => r.book.id)).toEqual(['a1', 'a3', 'b1', 'a2']);
+
+    const raw = await callTool('search_semantic', toolDeps, { query: 'placeholder', diversify: false });
+    expect(raw.results.map((r: any) => r.book.id)).toEqual(['a1', 'a2', 'a3', 'b1']);
+
+    // Because SQL author filter is LIKE '%Author A%', a1, a2, and a3 all survive.
+    // If authorPenalty were still 0.05 instead of 0, a3 (distinct normalized author) would jump ahead of a2.
+    const authorFiltered = await callTool('search_semantic', toolDeps, { query: 'placeholder', author: 'Author A' });
+    expect(authorFiltered.results.map((r: any) => r.book.id)).toEqual(['a1', 'a2', 'a3']);
+  });
+
+  it('promotes the next unread volume when personalize is true, ignores unfinished/orphaned rows, and respects diversify: false', async () => {
+    const db = makeDb();
+    addBook(db, { id: 's1', title: 'Series 1', author: 'Auth', series: 'Saga', seriesSequence: 1 });
+    addBook(db, { id: 's2', title: 'Series 2', author: 'Auth', series: 'Saga', seriesSequence: 2 });
+    addBook(db, { id: 's3', title: 'Series 3', author: 'Auth', series: 'Saga', seriesSequence: 3 });
+    addBook(db, { id: 's4', title: 'Series 4', author: 'Auth', series: 'Saga', seriesSequence: 4 });
+    db.upsertListeningProgress({
+      bookId: 's1',
+      progress: 1,
+      isFinished: true,
+      startedAt: 1,
+      finishedAt: 2,
+      timeListening: 3600,
+      lastPlayedAt: 2,
+      updatedAt: 2,
+    });
+    // Unfinished row for s2 must NOT advance next unread to s3.
+    db.upsertListeningProgress({
+      bookId: 's2',
+      progress: 0.4,
+      isFinished: false,
+      startedAt: 3,
+      finishedAt: null,
+      timeListening: 1000,
+      lastPlayedAt: 4,
+      updatedAt: 4,
+    });
+    // Orphaned/deleted bookId in listening_progress must not throw or affect ranking.
+    db.upsertListeningProgress({
+      bookId: 'deleted-book-id',
+      progress: 1,
+      isFinished: true,
+      startedAt: 1,
+      finishedAt: 2,
+      timeListening: 3600,
+      lastPlayedAt: 2,
+      updatedAt: 2,
+    });
+
+    const result = await callTool('search_semantic', deps(db, ''), {
+      query: 'anything',
+      personalize: true,
+      author: 'Auth',
+    });
+    expect(result.results.map((r: any) => r.book.id)).toEqual(['s2', 's1', 's3', 's4']);
+
+    const raw = await callTool('search_semantic', deps(db, ''), {
+      query: 'anything',
+      personalize: true,
+      author: 'Auth',
+      diversify: false,
+    });
+    expect(raw.results.map((r: any) => r.book.id)).toEqual(['s1', 's2', 's3', 's4']);
   });
 });
 

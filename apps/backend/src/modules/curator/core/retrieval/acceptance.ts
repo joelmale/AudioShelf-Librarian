@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import type { CuratorDb } from '../db.js';
+import { buildMultiBookSeriesSet, isEffectivelyStandalone } from '../seriesUtils.js';
 import { tagCategorySchema, type Book, type BookEmbedding, type BookTag } from '../types.js';
 import { cosineSimilarity, EmbeddingStore } from './embeddings.js';
 import { rankBooks, type RankWeights } from './ranker.js';
@@ -321,9 +322,14 @@ export function matchesSqliteLike(value: string, pattern: string): boolean {
 export function applyHardFilters(
   books: readonly Book[],
   tagsByBook: ReadonlyMap<string, readonly BookTag[]>,
-  filters: AcceptanceQueryFile['queries'][number]['hardFilters']
+  filters: AcceptanceQueryFile['queries'][number]['hardFilters'],
+  multiBookSeries?: ReadonlySet<string>,
 ): Book[] {
   if (!filters) return [...books];
+  const resolvedMultiBookSeries =
+    multiBookSeries ?? (filters.series === 'standalone' || filters.series === 'in-series'
+      ? buildMultiBookSeriesSet(books)
+      : undefined);
   const trustedOnly = filters.trustedOnly ?? false;
   const minSeconds = filters.minDurationHours === undefined ? undefined : filters.minDurationHours * 3600;
   const maxSeconds = filters.maxDurationHours === undefined ? undefined : filters.maxDurationHours * 3600;
@@ -336,8 +342,8 @@ export function applyHardFilters(
     if (filters.excludeTags?.some((filter) => tags.some((tag) => tagMatches(tag, filter, false)))) return false;
     if (minSeconds !== undefined && (book.durationSeconds === null || book.durationSeconds < minSeconds)) return false;
     if (maxSeconds !== undefined && (book.durationSeconds === null || book.durationSeconds > maxSeconds)) return false;
-    if (filters.series === 'standalone' && book.series !== null) return false;
-    if (filters.series === 'in-series' && book.series === null) return false;
+    if (filters.series === 'standalone' && !isEffectivelyStandalone(book, resolvedMultiBookSeries)) return false;
+    if (filters.series === 'in-series' && isEffectivelyStandalone(book, resolvedMultiBookSeries)) return false;
     if (filters.publishedFrom !== undefined && (book.publishedYear === null || book.publishedYear < filters.publishedFrom)) return false;
     if (filters.publishedTo !== undefined && (book.publishedYear === null || book.publishedYear > filters.publishedTo)) return false;
     return true;
@@ -395,6 +401,7 @@ export function runAcceptanceHarness(unparsedSnapshot: unknown, unparsedFile: un
   const dbAdapter = { getTagsForBook: (bookId: string) => tagsByBook.get(bookId) ?? [] } as unknown as CuratorDb;
   const store = new EmbeddingStore(embeddings);
   const embeddedIds = new Set(embeddings.map((embedding) => embedding.bookId));
+  const multiBookSeries = buildMultiBookSeriesSet(snapshot.books);
 
   const queries = file.queries.map((query) => {
     if (query.queryVector.length !== dimension) {
@@ -407,7 +414,7 @@ export function runAcceptanceHarness(unparsedSnapshot: unknown, unparsedFile: un
     let queryNormSquared = 0;
     for (const value of queryVector) queryNormSquared += value * value;
     if (queryNormSquared === 0) throw new Error(`query vector for ${query.id} has zero norm`);
-    const candidates = applyHardFilters(snapshot.books, tagsByBook, query.hardFilters);
+    const candidates = applyHardFilters(snapshot.books, tagsByBook, query.hardFilters, multiBookSeries);
     const candidateIds = new Set(candidates.map((book) => book.id));
     const candidateEmbeddings = embeddings.filter((embedding) => candidateIds.has(embedding.bookId));
     if (candidateEmbeddings.length === 0) throw new Error(`query ${query.id} has no embedded candidates after hard filters`);

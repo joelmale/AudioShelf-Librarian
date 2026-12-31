@@ -388,3 +388,48 @@ describe('composeBookTags — human suppressions', () => {
     expect(db.getSuppressedBookIdsForTerm('hard-sci-fi', 'genre')).toEqual(['it']);
   });
 });
+
+describe('composeBookTags precision guardrails', () => {
+  it('drops contradictory speculative tags on clear non-fiction while keeping derived tags', () => {
+    const db = freshDb();
+    const natureBook = {
+      ...BOOK,
+      id: 'nature-1',
+      title: 'In Trees',
+      genres: ['Nature'],
+      description: 'An essay on forests.',
+      durationSeconds: 3600 * 6,
+    };
+    db.upsertBook(natureBook);
+    const composed = composeBookTags(
+      natureBook,
+      [
+        { tag: 'first-contact', category: 'theme', confidence: 0.9 },
+        { tag: 'survival', category: 'theme', confidence: 0.8 },
+      ],
+      db,
+    );
+    expect(composed.some((t) => t.category === 'theme' && t.tag === 'first-contact')).toBe(false);
+    expect(composed.some((t) => t.category === 'theme' && t.tag === 'survival')).toBe(true);
+    expect(composed.some((t) => t.source === 'derived')).toBe(true);
+
+    const fantasyBook = {
+      ...BOOK,
+      id: 'fantasy-1',
+      title: 'Crown of Blades',
+      genres: ['Fantasy'],
+      description: 'Medieval houses vie for a kingdom.',
+    };
+    db.upsertBook(fantasyBook);
+    const fantasyComposed = composeBookTags(
+      fantasyBook,
+      [
+        { tag: 'space-opera', category: 'genre', confidence: 0.9 },
+        { tag: 'fantasy', category: 'genre', confidence: 0.9 },
+      ],
+      db,
+    );
+    expect(fantasyComposed.some((t) => t.category === 'genre' && t.tag === 'space-opera')).toBe(false);
+    expect(fantasyComposed.some((t) => t.category === 'genre' && t.tag === 'fantasy')).toBe(true);
+  });
+});

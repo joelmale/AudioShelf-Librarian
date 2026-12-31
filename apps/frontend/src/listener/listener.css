@@ -104,3 +104,27 @@
   font-size: 12px; font-weight: 600;
 }
 .ls-chip-notice { color: #913737; }
+
+.ls-scout-form { max-width: none; }
+.ls-chart-controls { display: grid; gap: 12px; }
+.ls-scout .ls-chart-controls .ls-tools { align-items: center; }
+.ls-scout .ls-chart-controls label.ls-chart-toggle { display: inline-flex; align-items: center; gap: 8px; flex: 0 1 auto; font-size: 14px; font-weight: 500; cursor: pointer; }
+.ls-chart-toggle input { width: 16px; height: 16px; accent-color: #135c56; }
+.ls-chart-section { margin-top: 14px; }
+.ls-chart-notice { padding: 12px 16px; border: 1px solid #dce2db; border-radius: 12px; background: #eaf3f1; color: #164341; font-size: 14px; }
+.ls-chart-head { display: flex; align-items: flex-start; gap: 14px; width: 100%; }
+.ls-chart-cover { width: 58px; height: 58px; flex: none; object-fit: cover; border-radius: 10px; border: 1px solid #dce2db; background: #eaf3f1; }
+.ls-chart-meta { min-width: 0; flex: 1; }
+.ls-chart-meta h2 { margin-top: 4px; }
+.ls-chart-meta p { margin: 4px 0 0; color: #49646a; font-size: 14px; }
+.ls-chart-rank { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: #eaf3f1; color: #135c56; font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.ls-chart-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.ls-chart-badge { display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px; border: 1px solid #a9cac4; background: #eaf3f1; color: #124844; font-size: 12px; font-weight: 600; }
+.ls-chart-badge-finished { border-color: #96cbb0; background: #e3f3eb; color: #145a3a; }
+.ls-chart-badge-owned { border-color: #bdcfca; background: #f2f6f5; color: #17333c; }
+.ls-chart-desc { margin-top: 10px; color: #365056; font-size: 14px; line-height: 1.45; }
+.ls-chart-footer { margin-top: 16px; font-size: 14px; }
+.ls-chart-footer a { color: #135c56; font-weight: 600; }
+@media (max-width: 480px) {
+  .ls-chart-cover { width: 48px; height: 48px; }
+}

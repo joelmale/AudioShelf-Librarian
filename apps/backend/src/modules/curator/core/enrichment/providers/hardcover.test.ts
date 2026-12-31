@@ -107,4 +107,79 @@ describe('hardcoverReceptionPrior', () => {
     expect(hardcoverReceptionPrior(hits([{ ...MATCH, rating: null }]))).toBeNull();
     expect(hardcoverReceptionPrior({})).toBeNull();
   });
+
+  it('unwraps an EnrichmentPayload returned by provider.lookup()', async () => {
+    const provider = createHardcoverProvider({ token: 't' })!;
+    const payload = await provider.lookup(book(), respondWith(hits([MATCH])));
+    expect(payload).not.toBeNull();
+    expect(hardcoverReceptionPrior(payload)).toBeCloseTo(0.84);
+  });
+
+  it('selects the verified non-first hit in a multi-hit EnrichmentPayload using subjects', async () => {
+    const decoys = {
+      title: 'Wrong Book',
+      author_names: ['Someone Else'],
+      rating: 1.5,
+      ratings_count: 500,
+      genres: ['Romance'],
+      moods: ['sweet'],
+    };
+    const provider = createHardcoverProvider({ token: 't' })!;
+    const payload = await provider.lookup(book(), respondWith(hits([decoys, MATCH])));
+    expect(payload).not.toBeNull();
+    expect(hardcoverReceptionPrior(payload)).toBeCloseTo(0.84);
+  });
+
+  it('returns null on an ambiguous multi-hit EnrichmentPayload with tied subjects', () => {
+    const otherSameSubjects = {
+      ...MATCH,
+      rating: 2.0,
+      ratings_count: 100,
+    };
+    const payload = {
+      raw: hits([otherSameSubjects, MATCH]),
+      entities: [],
+      subjects: ['Science Fiction', 'adventurous'],
+    };
+    expect(hardcoverReceptionPrior(payload)).toBeNull();
+  });
+
+  it('handles wrapped { raw } without subjects for single-hit and rejects multi-hit ambiguity', () => {
+    expect(hardcoverReceptionPrior({ raw: hits([MATCH]) })).toBeCloseTo(0.84);
+    expect(hardcoverReceptionPrior({ raw: hits([MATCH, { ...MATCH, rating: 2.0 }]) })).toBeNull();
+    expect(hardcoverReceptionPrior({ raw: hits([]) })).toBeNull();
+    expect(hardcoverReceptionPrior({ raw: null })).toBeNull();
+  });
+
+  it('clamps out-of-range ratings into [0,1]', () => {
+    expect(hardcoverReceptionPrior(hits([{ ...MATCH, rating: 6, ratings_count: 50 }]))).toBe(1);
+    expect(hardcoverReceptionPrior(hits([{ ...MATCH, rating: -1, ratings_count: 50 }]))).toBe(0);
+  });
+
+  it('respects the exact ratings_count boundary (4 returns null, 5 returns prior)', () => {
+    expect(hardcoverReceptionPrior(hits([{ ...MATCH, rating: 4.5, ratings_count: 4 }]))).toBeNull();
+    expect(hardcoverReceptionPrior(hits([{ ...MATCH, rating: 4.5, ratings_count: 5 }]))).toBeCloseTo(0.9);
+  });
+
+  it('fails closed on non-string subjects, duplicate subjects, and zero-match multi-hit envelopes', () => {
+    const decoy = { ...MATCH, rating: 1.0, genres: ['Fantasy'], moods: ['dark'] };
+    const nonString = {
+      raw: hits([{ ...MATCH, genres: ['Science Fiction'], moods: [] }, decoy]),
+      entities: [],
+      subjects: ['Science Fiction', 123],
+    };
+    const duplicate = {
+      raw: hits([MATCH, decoy]),
+      entities: [],
+      subjects: ['Science Fiction', 'adventurous', 'Science Fiction'],
+    };
+    const zeroMatch = {
+      raw: hits([MATCH, decoy]),
+      entities: [],
+      subjects: ['Nonexistent Subject'],
+    };
+    expect(hardcoverReceptionPrior(nonString)).toBeNull();
+    expect(hardcoverReceptionPrior(duplicate)).toBeNull();
+    expect(hardcoverReceptionPrior(zeroMatch)).toBeNull();
+  });
 });

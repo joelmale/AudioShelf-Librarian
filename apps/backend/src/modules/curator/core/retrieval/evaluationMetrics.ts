@@ -14,6 +14,7 @@ import type { CuratorDb } from '../db.js';
 import { hardcoverReceptionPrior } from '../enrichment/providers/hardcover.js';
 import { normalizeForMatching } from '../externalKey.js';
 import { buildTasteProfile, tasteScoreFor } from '../feedback/tasteProfile.js';
+import { buildMultiBookSeriesSet, isEffectivelyStandalone } from '../seriesUtils.js';
 import type { Book, BookTag, ListeningProgress, RecFeedback } from '../types.js';
 import {
   applyHardFilters,
@@ -26,7 +27,7 @@ import {
 import { EmbeddingStore } from './embeddings.js';
 import { rankBooks, type RankScoreComponents, type RankWeights } from './ranker.js';
 
-export type RelevanceGrade = 0 | 1 | 2 | 3;
+export type RelevanceGrade = 0 | 0.5 | 1 | 1.5 | 2 | 2.5 | 3;
 
 /** Minimum grade considered appealing/relevant for Precision@5 and first appealing rank. */
 export const APPEALING_GRADE_THRESHOLD: RelevanceGrade = 2;
@@ -57,17 +58,25 @@ export interface HardFilterViolationReport {
   violations: HardFilterViolation[];
 }
 
+export type DuplicateSignal = 'normalized-title-author' | 'asin' | 'isbn';
+
 export interface DuplicateEditionPair {
   firstBookId: string;
   firstRank: number;
   secondBookId: string;
   secondRank: number;
-  reason: 'normalized-title-author' | 'asin' | 'isbn';
+  confidence: 'confirmed' | 'maybe';
+  matchedSignals: DuplicateSignal[];
+  reason: DuplicateSignal;
   matchKey: string;
 }
 
 export interface DuplicateEditionReport {
+  /** Count of confirmed duplicates (normalized title + author matches). */
   duplicateCount: number;
+  confirmedCount: number;
+  /** Count of possible duplicates matching only ISBN/ASIN across different titles. */
+  maybeCount: number;
   pairs: DuplicateEditionPair[];
 }
 
@@ -181,6 +190,7 @@ export interface ConfigEvaluationSummary {
     queriesEvaluated: number;
     hardFilterViolations: number;
     duplicateEditions: number;
+    maybeDuplicateEditions: number;
     seriesOrderMistakes: number;
     expectationsConfigured: number;
     expectationsPassed: number;
@@ -237,6 +247,7 @@ export interface EvaluateRankingConfigurationsInput {
   feedback?: readonly RecFeedback[];
   progress?: readonly ListeningProgress[];
   completedBooks?: readonly Book[];
+  episodicSeries?: readonly string[];
   now?: number;
   gradesByQuery?: Readonly<Record<string, Readonly<Record<string, RelevanceGrade>>>>;
   judgmentSource?: JudgmentSource;
@@ -287,7 +298,8 @@ function checkBookHardFilters(
   book: Book,
   tags: readonly BookTag[],
   filters: HardFilterSpec,
-  rank: number
+  rank: number,
+  multiBookSeries?: ReadonlySet<string>,
 ): HardFilterViolation[] {
   const violations: HardFilterViolation[] = [];
   const trustedOnly = filters.trustedOnly ?? false;
@@ -364,7 +376,7 @@ function checkBookHardFilters(
     });
   }
 
-  if (filters.series === 'standalone' && book.series !== null) {
+  if (filters.series === 'standalone' && !isEffectivelyStandalone(book, multiBookSeries)) {
     violations.push({
       bookId: book.id,
       title: book.title,
@@ -372,7 +384,7 @@ function checkBookHardFilters(
       rule: 'series',
       detail: `expected standalone book, got series "${book.series}"`,
     });
-  } else if (filters.series === 'in-series' && book.series === null) {
+  } else if (filters.series === 'in-series' && isEffectivelyStandalone(book, multiBookSeries)) {
     violations.push({
       bookId: book.id,
       title: book.title,
@@ -405,94 +417,108 @@ function checkBookHardFilters(
   return violations;
 }
 
-/** Independently verify every ranked book against all declared hard constraints. */
+/**
+ * Independently verify every ranked book against all declared hard constraints.
+ * Callers evaluating a subset of a library should pass `multiBookSeries` built
+ * from the full library via `buildMultiBookSeriesSet(allBooks)`.
+ */
 export function detectHardFilterViolations(
   rankedBooks: readonly Book[],
   tagsByBook: ReadonlyMap<string, readonly BookTag[]>,
-  hardFilters: HardFilterSpec | undefined
+  hardFilters: HardFilterSpec | undefined,
+  multiBookSeries?: ReadonlySet<string>,
 ): HardFilterViolationReport {
   if (!hardFilters) return { violationCount: 0, violations: [] };
   const violations: HardFilterViolation[] = [];
   rankedBooks.forEach((book, index) => {
-    violations.push(...checkBookHardFilters(book, tagsByBook.get(book.id) ?? [], hardFilters, index + 1));
+    violations.push(...checkBookHardFilters(book, tagsByBook.get(book.id) ?? [], hardFilters, index + 1, multiBookSeries));
   });
   return { violationCount: violations.length, violations };
 }
 
-/** Detect duplicate editions in the top-N results via normalized work key, ASIN, or ISBN. */
+/**
+ * Detect duplicate editions in the top-N results via normalized work key, ASIN, or ISBN.
+ *
+ * A match on `normalized-title-author` is classified as `confirmed` (even when ISBN/ASIN
+ * are missing or differ across editions). Matches strictly on `asin` and/or `isbn` across
+ * different titles are classified as `maybe` so metadata collisions stand out for cleanup
+ * without inflating confirmed duplicate-edition counts.
+ */
 export function detectDuplicateEditions(rankedBooks: readonly Book[], topN = 5): DuplicateEditionReport {
   const window = rankedBooks.slice(0, topN);
   const pairs: DuplicateEditionPair[] = [];
-  const seenWork = new Map<string, { bookId: string; rank: number }>();
-  const seenAsin = new Map<string, { bookId: string; rank: number }>();
-  const seenIsbn = new Map<string, { bookId: string; rank: number }>();
+  const meta = window.map((book, index) => ({
+    book,
+    rank: index + 1,
+    workKey: normalizedWorkKey(book),
+    asin: normalizeIdentifier(book.asin),
+    isbn: normalizeIdentifier(book.isbn),
+  }));
 
-  window.forEach((book, index) => {
-    const rank = index + 1;
-    const workKey = normalizedWorkKey(book);
-    const asin = normalizeIdentifier(book.asin);
-    const isbn = normalizeIdentifier(book.isbn);
-    let recorded = false;
-
-    const priorWork = seenWork.get(workKey);
-    if (priorWork && priorWork.bookId !== book.id) {
-      pairs.push({
-        firstBookId: priorWork.bookId,
-        firstRank: priorWork.rank,
-        secondBookId: book.id,
-        secondRank: rank,
-        reason: 'normalized-title-author',
-        matchKey: workKey,
-      });
-      recorded = true;
-    } else if (!priorWork) {
-      seenWork.set(workKey, { bookId: book.id, rank });
-    }
-
-    if (asin) {
-      const priorAsin = seenAsin.get(asin);
-      if (!recorded && priorAsin && priorAsin.bookId !== book.id) {
-        pairs.push({
-          firstBookId: priorAsin.bookId,
-          firstRank: priorAsin.rank,
-          secondBookId: book.id,
-          secondRank: rank,
-          reason: 'asin',
-          matchKey: asin,
-        });
-        recorded = true;
-      } else if (!priorAsin) {
-        seenAsin.set(asin, { bookId: book.id, rank });
+  const seenPairs = new Set<string>();
+  for (let currentIndex = 1; currentIndex < meta.length; currentIndex += 1) {
+    const current = meta[currentIndex]!;
+    let bestMatch: DuplicateEditionPair | null = null;
+    for (let priorIndex = 0; priorIndex < currentIndex; priorIndex += 1) {
+      const prior = meta[priorIndex]!;
+      if (prior.book.id === current.book.id) continue;
+      const pairKey = prior.book.id < current.book.id
+        ? `${prior.book.id}\0${current.book.id}`
+        : `${current.book.id}\0${prior.book.id}`;
+      if (seenPairs.has(pairKey)) continue;
+      const matchedSignals: DuplicateSignal[] = [];
+      let matchKey = '';
+      if (prior.workKey === current.workKey) {
+        matchedSignals.push('normalized-title-author');
+        matchKey = current.workKey;
+      }
+      if (current.asin && prior.asin === current.asin) {
+        matchedSignals.push('asin');
+        if (!matchKey) matchKey = current.asin;
+      }
+      if (current.isbn && prior.isbn === current.isbn) {
+        matchedSignals.push('isbn');
+        if (!matchKey) matchKey = current.isbn;
+      }
+      if (matchedSignals.length === 0) continue;
+      const confidence = matchedSignals.includes('normalized-title-author') ? 'confirmed' : 'maybe';
+      const candidate: DuplicateEditionPair = {
+        firstBookId: prior.book.id,
+        firstRank: prior.rank,
+        secondBookId: current.book.id,
+        secondRank: current.rank,
+        confidence,
+        matchedSignals,
+        reason: matchedSignals[0]!,
+        matchKey,
+      };
+      if (!bestMatch || (bestMatch.confidence === 'maybe' && candidate.confidence === 'confirmed')) {
+        bestMatch = candidate;
+        if (bestMatch.confidence === 'confirmed') break;
       }
     }
-
-    if (isbn) {
-      const priorIsbn = seenIsbn.get(isbn);
-      if (!recorded && priorIsbn && priorIsbn.bookId !== book.id) {
-        pairs.push({
-          firstBookId: priorIsbn.bookId,
-          firstRank: priorIsbn.rank,
-          secondBookId: book.id,
-          secondRank: rank,
-          reason: 'isbn',
-          matchKey: isbn,
-        });
-      } else if (!priorIsbn) {
-        seenIsbn.set(isbn, { bookId: book.id, rank });
-      }
+    if (bestMatch) {
+      const bestKey = bestMatch.firstBookId < bestMatch.secondBookId
+        ? `${bestMatch.firstBookId}\0${bestMatch.secondBookId}`
+        : `${bestMatch.secondBookId}\0${bestMatch.firstBookId}`;
+      seenPairs.add(bestKey);
+      pairs.push(bestMatch);
     }
-  });
+  }
 
-  return { duplicateCount: pairs.length, pairs };
+  const confirmedCount = pairs.filter((pair) => pair.confidence === 'confirmed').length;
+  const maybeCount = pairs.length - confirmedCount;
+  return { duplicateCount: confirmedCount, confirmedCount, maybeCount, pairs };
 }
 
 /** Flag inappropriate series entry points and out-of-order series volumes in the top-N. */
 export function detectSeriesOrderMistakes(
   rankedBooks: readonly Book[],
-  options: { topN?: number; completedBooks?: readonly Book[] } = {}
+  options: { topN?: number; completedBooks?: readonly Book[]; episodicSeries?: readonly string[] } = {}
 ): SeriesOrderReport {
   const topN = options.topN ?? 5;
   const completedBooks = options.completedBooks ?? [];
+  const episodicSet = new Set((options.episodicSeries ?? []).map((name) => name.trim().toLowerCase()));
   const completedMaxBySeries = new Map<string, number>();
 
   for (const book of completedBooks) {
@@ -508,8 +534,9 @@ export function detectSeriesOrderMistakes(
 
   window.forEach((book, index) => {
     if (!book.series || book.seriesSequence === null) return;
-    const rank = index + 1;
     const seriesKey = book.series.trim().toLowerCase();
+    if (episodicSet.has(seriesKey)) return;
+    const rank = index + 1;
     const completedMax = completedMaxBySeries.get(seriesKey) ?? 0;
     const expectedNext = Math.floor(completedMax) + 1;
 
@@ -797,11 +824,12 @@ export function evaluateRankingConfigurations(
     ? (input.judgmentSource ?? 'human-reviewed')
     : 'pending-human-judgment';
 
+  const multiBookSeries = buildMultiBookSeriesSet(snapshot.books);
   const preparedQueries = queryFile.queries.map((query) => {
     if (query.queryVector.length !== dimension) {
       throw new Error(`wrong query vector dimension for ${query.id}: expected ${dimension}, got ${query.queryVector.length}`);
     }
-    const candidates = applyHardFilters(snapshot.books, tagsByBook, query.hardFilters);
+    const candidates = applyHardFilters(snapshot.books, tagsByBook, query.hardFilters, multiBookSeries);
     return {
       query,
       queryVector: Float32Array.from(query.queryVector),
@@ -828,6 +856,7 @@ export function evaluateRankingConfigurations(
   const configResults: ConfigEvaluationSummary[] = configs.map((config) => {
     let totalHardViolations = 0;
     let totalDuplicates = 0;
+    let totalMaybeDuplicates = 0;
     let totalSeriesMistakes = 0;
     let expectationsConfigured = 0;
     let expectationsPassed = 0;
@@ -868,14 +897,19 @@ export function evaluateRankingConfigurations(
         else expectationsFailed += 1;
       }
 
-      const hardFilterViolations = detectHardFilterViolations(rankedBooks, tagsByBook, query.hardFilters);
+      const hardFilterViolations = detectHardFilterViolations(rankedBooks, tagsByBook, query.hardFilters, multiBookSeries);
       const duplicateEditions = detectDuplicateEditions(rankedBooks, topN);
-      const seriesOrderMistakes = detectSeriesOrderMistakes(rankedBooks, { topN, completedBooks });
+      const seriesOrderMistakes = detectSeriesOrderMistakes(rankedBooks, {
+        topN,
+        completedBooks,
+        episodicSeries: input.episodicSeries,
+      });
       const authorDiversity = measureAuthorDiversity(rankedBooks, topN);
       const relevance = measureRelevanceMetrics(rankedIds, grades, { topN, judgmentSource });
 
       totalHardViolations += hardFilterViolations.violationCount;
       totalDuplicates += duplicateEditions.duplicateCount;
+      totalMaybeDuplicates += duplicateEditions.maybeCount;
       totalSeriesMistakes += seriesOrderMistakes.mistakeCount;
       totalUnjudged += relevance.unjudgedInTop5;
 
@@ -929,6 +963,7 @@ export function evaluateRankingConfigurations(
         queriesEvaluated: queryEvaluations.length,
         hardFilterViolations: totalHardViolations,
         duplicateEditions: totalDuplicates,
+        maybeDuplicateEditions: totalMaybeDuplicates,
         seriesOrderMistakes: totalSeriesMistakes,
         expectationsConfigured,
         expectationsPassed,

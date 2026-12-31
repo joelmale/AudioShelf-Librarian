@@ -49,6 +49,7 @@ import { z } from 'zod';
 
 import type { BookQueryFilters, CuratorDb, TagCoverageReport } from '../db.js';
 import { AppError, NotFoundError } from '../errors.js';
+import { buildMultiBookSeriesSet, isEffectivelyStandalone } from '../seriesUtils.js';
 import type { EmbeddingCreator } from '../retrieval/embeddings.js';
 import { EmbeddingStore } from '../retrieval/embeddings.js';
 import { findSimilar, type SimilarBook } from '../retrieval/findSimilar.js';
@@ -167,14 +168,18 @@ interface PostQueryFilterInput {
   publishedTo?: number;
 }
 
-function applyPostQueryFilters(books: readonly Book[], input: PostQueryFilterInput): Book[] {
+function applyPostQueryFilters(
+  books: readonly Book[],
+  input: PostQueryFilterInput,
+  multiBookSeries?: ReadonlySet<string>,
+): Book[] {
   const minSec = input.minDurationHours !== undefined ? input.minDurationHours * 3600 : undefined;
   const maxSec = input.maxDurationHours !== undefined ? input.maxDurationHours * 3600 : undefined;
   return books.filter((b) => {
     if (minSec !== undefined && (b.durationSeconds === null || b.durationSeconds < minSec)) return false;
     if (maxSec !== undefined && (b.durationSeconds === null || b.durationSeconds > maxSec)) return false;
-    if (input.series === 'standalone' && b.series !== null) return false;
-    if (input.series === 'in-series' && b.series === null) return false;
+    if (input.series === 'standalone' && !isEffectivelyStandalone(b, multiBookSeries)) return false;
+    if (input.series === 'in-series' && isEffectivelyStandalone(b, multiBookSeries)) return false;
     if (input.publishedFrom !== undefined && (b.publishedYear === null || b.publishedYear < input.publishedFrom)) return false;
     if (input.publishedTo !== undefined && (b.publishedYear === null || b.publishedYear > input.publishedTo)) return false;
     return true;
@@ -230,7 +235,10 @@ function searchLibrary(deps: LibrarianToolDeps, input: SearchLibraryInput): Sear
   if (input.category) filters.category = input.category;
   if (input.minConfidence !== undefined) filters.minConfidence = input.minConfidence;
 
-  const books = applyPostQueryFilters(deps.db.queryBooks(filters).books, input);
+  const multiBookSeries = input.series === 'standalone' || input.series === 'in-series'
+    ? buildMultiBookSeriesSet(deps.db.getAllBooks())
+    : undefined;
+  const books = applyPostQueryFilters(deps.db.queryBooks(filters).books, input, multiBookSeries);
   const limit = input.limit ?? 100;
   return {
     total: books.length,
@@ -349,6 +357,12 @@ const searchSemanticInputSchema = z.object({
    *  false: personalization is opt-in, and it can only reorder books that
    *  already passed every hard filter. */
   personalize: z.boolean().optional(),
+  /** Apply soft author/series diversification and series-order tiebreaking.
+   *  Default true when omitted; set false for raw base-score ordering. */
+  diversify: z
+    .boolean()
+    .optional()
+    .describe('Soft author/series diversification and series-order tiebreaking (default true; pass false for raw score order).'),
 
   /** Default 20. */
   limit: resultLimitSchema.optional(),
@@ -470,7 +484,10 @@ async function searchSemantic(deps: LibrarianToolDeps, input: SearchSemanticInpu
   if (resolved.excludeTags) filters.excludeTags = resolved.excludeTags;
   if (input.trustedOnly !== undefined) filters.trustedOnly = input.trustedOnly;
 
-  const candidates = applyPostQueryFilters(queryAllBooks(deps.db, filters), input);
+  const multiBookSeries = input.series === 'standalone' || input.series === 'in-series'
+    ? buildMultiBookSeriesSet(deps.db.getAllBooks())
+    : undefined;
+  const candidates = applyPostQueryFilters(queryAllBooks(deps.db, filters), input, multiBookSeries);
   const preferredTags = resolved.preferredTags;
 
   // '' means "unconfigured" (see LibrarianToolDeps) — no model to embed the
@@ -506,10 +523,11 @@ async function searchSemantic(deps: LibrarianToolDeps, input: SearchSemanticInpu
   // yet (§10.J cold start) the weights fall back to the impersonal defaults
   // rather than scoring every book at a neutral constant, so a new user's
   // ranking is identical to what it was before Phase 5.
+  const listeningProgress = input.personalize ? deps.db.getAllListeningProgress() : [];
   const tasteProfile = input.personalize
     ? buildTasteProfile({
       feedback: deps.db.getRecFeedback({ limit: TASTE_FEEDBACK_LIMIT }),
-      progress: deps.db.getAllListeningProgress(),
+      progress: listeningProgress,
       store: store ?? EmbeddingStore.fromDb(deps.db, deps.embeddingModel || undefined),
       now: Date.now(),
     })
@@ -536,6 +554,17 @@ async function searchSemantic(deps: LibrarianToolDeps, input: SearchSemanticInpu
   const rankWeights: Partial<RankWeights> | undefined = input.weights
     ?? (tasteProfile ? scaleForTaste(DEFAULT_WEIGHTS, TASTE_WEIGHT) : undefined);
 
+  const limit = input.limit ?? DEFAULT_SEARCH_SEMANTIC_LIMIT;
+  const shouldDiversify = input.diversify !== false;
+  const completedBooks: Book[] = [];
+  if (shouldDiversify && input.personalize) {
+    for (const row of listeningProgress) {
+      if (!row.isFinished) continue;
+      const book = deps.db.getBook(row.bookId);
+      if (book) completedBooks.push(book);
+    }
+  }
+
   const ranked = rankBooks(
     {
       candidates,
@@ -547,11 +576,22 @@ async function searchSemantic(deps: LibrarianToolDeps, input: SearchSemanticInpu
       ...(preferredTags !== undefined ? { preferredTags } : {}),
       ...(resolved.softExcludeTags !== undefined ? { softExcludeTags: resolved.softExcludeTags } : {}),
       ...(rankWeights !== undefined ? { weights: rankWeights } : {}),
+      ...(shouldDiversify
+        ? {
+          diversity: {
+            authorPenalty: input.author ? 0 : 0.05,
+            seriesPenalty: 0.07,
+            windowSize: Math.max(limit, 20),
+          },
+          seriesOrder: {
+            ...(completedBooks.length > 0 ? { completedBooks } : {}),
+          },
+        }
+        : {}),
     },
     deps.db
   );
 
-  const limit = input.limit ?? DEFAULT_SEARCH_SEMANTIC_LIMIT;
   const sliced = ranked.slice(0, limit);
   // Alias to a `const` so the closure below narrows cleanly — `store` itself
   // is `let` and TS won't carry the outer narrowing into a nested function.
@@ -629,7 +669,7 @@ export const LIBRARIAN_TOOLS: readonly AnyLibrarianTool[] = [
   {
     name: 'search_semantic',
     description:
-      'Search by free-form vibe or prose — "melancholic coastal autumn", not a tag list. `author`, `allTags`, `anyTags`, `excludeTags`, `trustedOnly`, duration range (hours), series membership, and published-year range are ABSOLUTE hard filters applied before any scoring: a book that fails one is never returned, no matter how well `query` matches its description, and there is no retry if the filters return nothing. Use `allTags` only for an explicit absolute positive requirement the user stated outright; put ordinary free-form positive traits — genre, mood, tone, setting, pacing — in `preferredTags` instead, since they only re-rank and cannot empty the candidate set on thin tag coverage. `excludeTags` is a hard ban that considers every provenance. `preferredTags` and `softExcludeTags` only re-rank. If `semanticScored` is well below `results.length`, disclose that the order leaned on tags. Every supplied tag is normalized against the library vocabulary. When `tagResolution` is present, disclose material changes.',
+      'Search by free-form vibe or prose — "melancholic coastal autumn", not a tag list. `author`, `allTags`, `anyTags`, `excludeTags`, `trustedOnly`, duration range (hours), series membership, and published-year range are ABSOLUTE hard filters applied before any scoring: a book that fails one is never returned, no matter how well `query` matches its description, and there is no retry if the filters return nothing. Use `allTags` only for an explicit absolute positive requirement the user stated outright; put ordinary free-form positive traits — genre, mood, tone, setting, pacing — in `preferredTags` instead, since they only re-rank and cannot empty the candidate set on thin tag coverage. `excludeTags` is a hard ban that considers every provenance. `preferredTags` and `softExcludeTags` only re-rank. Soft author/series diversification and series-order tiebreaking are on by default; pass `diversify: false` for raw base-score ordering. If `semanticScored` is well below `results.length`, disclose that the order leaned on tags. Every supplied tag is normalized against the library vocabulary. When `tagResolution` is present, disclose material changes.',
     inputSchema: searchSemanticInputSchema,
     handler: searchSemantic,
   },

@@ -34,6 +34,7 @@ import { createHash } from 'node:crypto';
 
 import { deriveTags } from '../derivedTags.js';
 import { suppressedKeys } from './compose.js';
+import { COMPOSE_GUARDRAILS_VERSION } from './precisionGuardrails.js';
 import { resolveDescription } from '../enrichment/descriptionText.js';
 import { buildTagPrompt } from '../llmClient.js';
 import type { Book, BookEntity, GeneratedTag, TagSuppression } from '../types.js';
@@ -134,8 +135,13 @@ export function tagComposeHash(
     .sort();
   for (const line of rows) h.update(`e\u0000${line}\u0001`, 'utf8');
 
+  h.update(`t\u0000${book.title}\u0001`, 'utf8');
   h.update(`x\u0000${resolveDescription(book).text ?? ''}\u0001`, 'utf8');
   h.update(`v\u0000${vocabFingerprint}\u0001`, 'utf8');
+  h.update(`cg\u0000${COMPOSE_GUARDRAILS_VERSION}\u0001`, 'utf8');
+
+  const genres = [...new Set(book.genres.map((g) => g.trim().toLowerCase()).filter(Boolean))].sort();
+  for (const genre of genres) h.update(`g\u0000${genre}\u0001`, 'utf8');
 
   for (const key of [...suppressedKeys(suppressions)].sort()) h.update(`s\u0000${key}\u0001`, 'utf8');
 

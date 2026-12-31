@@ -1,7 +1,68 @@
 import type { NextFunction, Request, Response } from "express";
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
+import { readListenerCookie } from "./listenerSessions.js";
 
 export type Role = "viewer" | "curator" | "librarian" | "administrator";
+export type RootSessionIdentity = { id: string; username: string };
+export type RootSessionVerifier = (
+  cookieHeader: string | undefined,
+  options?: { force?: boolean },
+) => Promise<RootSessionIdentity | null>;
+
+let rootSessionVerifier: RootSessionVerifier | null = null;
+
+export function setRootSessionVerifier(verifier: RootSessionVerifier | null): void {
+  rootSessionVerifier = verifier;
+}
+
+export async function verifyRootSession(
+  cookieHeader: string | undefined,
+  options?: { force?: boolean },
+): Promise<RootSessionIdentity | null> {
+  if (!rootSessionVerifier || !readListenerCookie(cookieHeader)) return null;
+  return rootSessionVerifier(cookieHeader, options);
+}
+
+function headerValue(value: string | string[] | undefined): string | undefined {
+  return typeof value === 'string' ? value : undefined;
+}
+
+function originMatchesHost(origin: string, host: string | undefined): boolean {
+  if (!host) return false;
+  try {
+    const parsedOrigin = new URL(origin);
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') return false;
+    const expected = new URL(`${parsedOrigin.protocol}//${host}`);
+    if (expected.username || expected.password || expected.pathname !== '/' || expected.search || expected.hash) {
+      return false;
+    }
+    return parsedOrigin.host.toLowerCase() === expected.host.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+export function isSameOriginOperatorRequest(req: Pick<Request, 'headers' | 'method' | 'get'>): boolean {
+  const secFetchSite = req.get('sec-fetch-site')?.toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+  const origin = req.get('origin');
+  if (origin !== undefined && !originMatchesHost(origin, req.get('host'))) {
+    return false;
+  }
+  const method = req.method.toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    if (req.get('x-audioshelf-operator') !== '1') return false;
+  }
+  return true;
+}
+
+export function isSameOriginWebSocketUpgrade(headers: Record<string, string | string[] | undefined>): boolean {
+  const secFetchSite = headerValue(headers['sec-fetch-site'])?.toLowerCase();
+  if (secFetchSite === 'cross-site') return false;
+  const origin = headerValue(headers.origin);
+  if (!origin) return false;
+  return originMatchesHost(origin, headerValue(headers.host));
+}
 /**
  * Role ordering, exported so every authorization surface compares privilege the
  * same way. The MCP tool guard reuses this rather than redefining the ladder,
@@ -59,15 +120,44 @@ export async function verifyAccessToken(token: string) {
 
 export async function authenticate(req: Request, res: Response, next: NextFunction): Promise<void> {
   // In listener mode the old surface includes global data and admin actions.
-  // An ABS cookie is never authorization for it, including when OIDC is off.
+  // An ordinary ABS listener cookie is never authorization for it; only an
+  // OIDC administrator or a verified ABS root operator session is permitted.
   if (req.method === 'POST' && req.baseUrl === '/api' && req.path === '/webhooks/abs') { next(); return; }
-  if (listenerEnabled && !enabled) { res.sendStatus(403); return; }
+  if (listenerEnabled) {
+    const token = req.headers?.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+    if (enabled && token) {
+      if (!issuer || !audience) { res.status(401).json({ error: "Authentication required" }); return; }
+      try {
+        req.principal = await verifyAccessToken(token);
+        if (req.principal.role !== 'administrator') { res.sendStatus(403); return; }
+        next();
+      } catch { res.status(401).json({ error: "Invalid or expired access token" }); }
+      return;
+    }
+    const cookieHeader = req.headers?.cookie;
+    if (readListenerCookie(cookieHeader) && rootSessionVerifier) {
+      if (!isSameOriginOperatorRequest(req)) { res.sendStatus(403); return; }
+      const rootUser = await verifyRootSession(cookieHeader);
+      if (rootUser) {
+        req.principal = {
+          subject: `abs-root:${rootUser.id}`,
+          role: 'administrator',
+          libraries: [],
+          claims: { sub: `abs-root:${rootUser.id}`, preferred_username: rootUser.username },
+        };
+        next();
+        return;
+      }
+    }
+    if (!enabled) { res.sendStatus(403); return; }
+    res.status(401).json({ error: "Authentication required" });
+    return;
+  }
   if (!enabled) { req.principal = { subject: "internal", role: "administrator", libraries: [], claims: {} }; next(); return; }
   const token = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
   if (!token || !issuer || !audience) { res.status(401).json({ error: "Authentication required" }); return; }
   try {
     req.principal = await verifyAccessToken(token);
-    if (listenerEnabled && req.principal.role !== 'administrator') { res.sendStatus(403); return; }
     next();
   } catch { res.status(401).json({ error: "Invalid or expired access token" }); }
 }

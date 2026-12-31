@@ -112,11 +112,15 @@ describe("isAppRequest", () => {
 
 describe("installAuthFetch", () => {
   function harness(status = 200) {
-    const calls: { url: string; auth: string | null }[] = [];
+    const calls: { url: string; auth: string | null; operator: string | null }[] = [];
     const target = {
       fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
         const headers = new Headers(init?.headers);
-        calls.push({ url: String(input), auth: headers.get("Authorization") });
+        calls.push({
+          url: String(input),
+          auth: headers.get("Authorization"),
+          operator: headers.get("X-Audioshelf-Operator"),
+        });
         return new Response(null, { status });
       }) as typeof fetch,
     };
@@ -124,17 +128,29 @@ describe("installAuthFetch", () => {
     return { target, calls, restore };
   }
 
-  it("attaches the token to our own API calls", async () => {
+  it("attaches the token and operator CSRF header to our own API calls", async () => {
     setAccessToken("jwt-abc");
     const { target, calls, restore } = harness();
 
     await target.fetch("/api/librarian/jobs");
 
     expect(calls[0].auth).toBe("Bearer jwt-abc");
+    expect(calls[0].operator).toBe("1");
     restore();
   });
 
-  it("never sends the token to a third party", async () => {
+  it("skips operator header on listener endpoints except mode", async () => {
+    const { target, calls, restore } = harness();
+
+    await target.fetch("/api/listener/login", { method: "POST" });
+    await target.fetch("/api/listener/mode");
+
+    expect(calls[0].operator).toBeNull();
+    expect(calls[1].operator).toBe("1");
+    restore();
+  });
+
+  it("never sends the token or operator header to a third party", async () => {
     // The frontend calls the iTunes Search API directly for metadata; leaking a
     // homelab credential to an external host would be a real breach.
     setAccessToken("jwt-abc");
@@ -143,6 +159,7 @@ describe("installAuthFetch", () => {
     await target.fetch("https://itunes.apple.com/search?term=dune");
 
     expect(calls[0].auth).toBeNull();
+    expect(calls[0].operator).toBeNull();
     restore();
   });
 

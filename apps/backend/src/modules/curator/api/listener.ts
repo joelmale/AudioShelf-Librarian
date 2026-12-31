@@ -1,30 +1,57 @@
 import { json, Router, type Request } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
-import { ListenerSessions, credentials, lifetime, SignInRequired } from '../../../security/listenerSessions.js';
+import {
+  LISTENER_COOKIE,
+  ListenerSessions,
+  RootOperatorSessionError,
+  SignInRequired,
+  credentials,
+  lifetime,
+  normalizeAbsListenerServer,
+  readListenerCookie,
+} from '../../../security/listenerSessions.js';
 import { changeSchema } from '../core/feedback/listenerStore.js';
 import { buildGenreAliasLookup } from '../core/feedback/genreMatching.js';
 import { listenerShelf } from '../core/feedback/listenerShelf.js';
 import { rankScout, resolveScoutVotes, scoutSearch, scoutVote } from '../core/feedback/listenerScout.js';
 import { discoverScout, interpretScout } from '../core/feedback/scoutIntent.js';
+import {
+  buildListenerCharts,
+  createListenerChartsProvider,
+  type ChartFeedFetcher,
+} from '../core/feedback/listenerCharts.js';
 import { searchScoutCatalog } from '../core/externalAudiobookLookup.js';
 import { ABSAuthError } from '../core/errors.js';
+import { SettingsStore } from '../../../config/settings.js';
 import type { ApiServices } from './services.js';
 
-const cookie = '__Host-audioshelf-listener';
 const options = { secure: true, httpOnly: true, sameSite: 'strict' as const, path: '/' };
-const key = (req: Request) => req.headers.cookie?.match(/(?:^|;\s*)__Host-audioshelf-listener=([a-f0-9]{64})(?:;|$)/)?.[1] ?? '';
+const key = (req: Request) => readListenerCookie(req.headers.cookie);
 const empty = z.object({}).strict();
 const shownSchema = z.object({ slateId: z.string().uuid() }).strict();
 
-export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, request: typeof fetch = fetch) {
+export function listenerRouter(
+  services: Pick<ApiServices, 'db' | 'config'>,
+  request: typeof fetch = fetch,
+  sharedSessions?: ListenerSessions,
+  chartOptions?: { fetchCharts?: ChartFeedFetcher; chartsTtlMs?: number },
+) {
   const { db, config } = services;
-  const url = new URL(config.absUrl);
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) {
-    throw new Error('ABS listener mode requires an HTTPS ABS_URL without embedded credentials');
-  }
-  const server = url.href.replace(/\/+$/, '');
-  const sessions = new ListenerSessions(server, request);
+  const server = normalizeAbsListenerServer(config.absUrl);
+  const sessions = sharedSessions ?? new ListenerSessions(server, request);
+  const chartsProvider = createListenerChartsProvider({
+    db,
+    fetchFeeds: chartOptions?.fetchCharts,
+    ttlMs: chartOptions?.chartsTtlMs,
+    getNytApiKey: () => {
+      try {
+        return SettingsStore.getInstance().getSettings().nytApiKey;
+      } catch {
+        return undefined;
+      }
+    },
+  });
   const router = Router();
   router.use((req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
@@ -42,14 +69,15 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     if (!input.success) { res.sendStatus(400); return; }
     const id = await sessions.login(input.data);
     await sessions.logout(key(req));
-    res.cookie(cookie, id, { ...options, maxAge: lifetime }).sendStatus(204);
+    if (sessions.isRoot(id)) res.set('X-Audioshelf-Operator', '1');
+    res.cookie(LISTENER_COOKIE, id, { ...options, maxAge: lifetime }).sendStatus(204);
   });
   router.post('/logout', async (req, res) => {
     const id = key(req);
     const binding = req.get('x-listener-binding');
     if (binding) sessions.check(id, binding);
     await sessions.logout(id);
-    res.clearCookie(cookie, options).sendStatus(204);
+    res.clearCookie(LISTENER_COOKIE, options).sendStatus(204);
   });
 
   type SearchContext = {
@@ -127,6 +155,35 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     res.sendStatus(db.listener(server, user).scout.vote(slateId, providerId, verdict, Date.now()) ? 204 : 404);
   });
 
+  type VerifiedListenerSession = Awaited<ReturnType<ListenerSessions['verify']>>;
+  const chartsLimit = rateLimit({
+    windowMs: 60_000, limit: 12,
+    keyGenerator: (_req, res) => (res.locals.chartsSession as VerifiedListenerSession).id,
+  });
+  router.post('/scout/charts', async (req, res, next) => {
+    if (!empty.safeParse(req.body).success) { res.sendStatus(400); return; }
+    const session = await sessions.verify(key(req), req.get('x-listener-binding') ?? '');
+    res.locals.chartsSession = session;
+    next();
+  }, chartsLimit, async (req, res) => {
+    const id = key(req);
+    const { client, id: user, binding } = res.locals.chartsSession as VerifiedListenerSession;
+    let loaded: Awaited<ReturnType<typeof chartsProvider.load>>;
+    try {
+      loaded = await chartsProvider.load();
+    } catch {
+      sessions.check(id, binding);
+      res.sendStatus(503);
+      return;
+    }
+    const visible = await client.visibleBookIds();
+    sessions.check(id, binding);
+    const books = db.getAllBooks().filter(book => visible.has(book.id));
+    const store = db.listener(server, user);
+    const state = resolveScoutVotes(books, store.read(new Set(books.map(b => b.id)), visible), store.scout.votes());
+    res.json(buildListenerCharts(loaded.feeds, books, state, Date.now(), loaded.fetchedAt));
+  });
+
   router.post(['/open', '/sync', '/refresh', '/change', '/shown'], async (req, res) => {
     const id = key(req);
     const binding = req.path === '/open' ? undefined : req.get('x-listener-binding') ?? '';
@@ -171,6 +228,7 @@ export function listenerRouter(services: Pick<ApiServices, 'db' | 'config'>, req
     if ((error as { status?: number })?.status === 413) { res.sendStatus(413); return; }
     // A downstream permission failure can leave the ABS login valid. Keep
     // logout available to the user even when library enumeration is denied.
+    if (error instanceof RootOperatorSessionError) { res.sendStatus(403); return; }
     if (error instanceof ABSAuthError) { res.sendStatus(403); return; }
     res.sendStatus(error instanceof SignInRequired ? 401 : 502);
   });

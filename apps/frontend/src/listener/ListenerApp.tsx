@@ -182,6 +182,27 @@ type ScoutBook = Edition & {
 type ScoutList = { slateId: string; results: ScoutBook[]; missingRuntimes: boolean; interpretation?: string[] };
 type ScoutChoice = Pick<ScoutBook, 'title' | 'author' | 'providerId' | 'verdict'> & { slateId: string };
 type ScoutSearchTurn = { query: string; maxHours?: number; language?: string; abridged?: boolean };
+type ChartSourceId = 'audible' | 'audiobooksnow' | 'apple' | 'nyt-fiction' | 'nyt-nonfiction';
+type ListenerChartBook = {
+  rank: number;
+  title: string;
+  author: string;
+  coverUrl: string | null;
+  description: string | null;
+  storeUrl: string | null;
+  inLibrary: boolean;
+  finished: boolean;
+  note: string | null;
+};
+type ListenerChartSource = {
+  id: ChartSourceId;
+  label: string;
+  status: 'ready' | 'stale' | 'unavailable' | 'empty';
+  attributionUrl: string;
+  publicationDate: string | null;
+  books: ListenerChartBook[];
+};
+type ListenerChartsResponse = { fetchedAt: number; sources: ListenerChartSource[] };
 
 const MAX_SCOUT_REFINEMENTS = 3;
 
@@ -194,10 +215,42 @@ function Scout({ binding, denied, forget, languages }: {
   const [list, setList] = useState<ScoutList | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [mode, setMode] = useState<'keyword' | 'describe'>('keyword');
+  const [mode, setMode] = useState<'keyword' | 'describe' | 'charts'>('keyword');
   const [turns, setTurns] = useState<ScoutSearchTurn[]>([]);
+  const [keywordSeed, setKeywordSeed] = useState('');
+  const [charts, setCharts] = useState<ListenerChartsResponse | null>(null);
+  const [activeChartId, setActiveChartId] = useState<ChartSourceId | null>(null);
+  const [hideOwnedCharts, setHideOwnedCharts] = useState(false);
   const current = useRef(0);
   useEffect(() => () => { current.current++; }, []);
+
+  const loadCharts = useCallback(async () => {
+    const seq = ++current.current;
+    setBusy(true);
+    setError('');
+    setHistory(null);
+    setList(null);
+    setTurns([]);
+    try {
+      const res = await post('scout/charts', {}, binding);
+      if (seq !== current.current) return;
+      if (res.status === 401 || res.status === 403) { denied(res.status); return; }
+      if (res.status === 429) { setError('Too many chart refreshes. Try again in a minute.'); return; }
+      if (!res.ok) throw new Error();
+      const next = await res.json() as ListenerChartsResponse;
+      if (seq !== current.current) return;
+      setCharts(next);
+      setActiveChartId((prev) =>
+        prev && next.sources.some((source) => source.id === prev)
+          ? prev
+          : (next.sources[0]?.id ?? null),
+      );
+    } catch {
+      if (seq === current.current) setError('Could not load top charts. Try again.');
+    } finally {
+      if (seq === current.current) setBusy(false);
+    }
+  }, [binding, denied]);
 
   function changeMode(next: typeof mode) {
     if (next === mode) return;
@@ -208,6 +261,10 @@ function Scout({ binding, denied, forget, languages }: {
     setHistory(null);
     setError('');
     setBusy(false);
+    if (next === 'keyword') setKeywordSeed('');
+    if (next === 'charts' && !charts) {
+      void loadCharts();
+    }
   }
 
   async function submit(path: 'scout' | 'scout/history' | 'scout/forget' | 'scout/vote', body: object,
@@ -236,10 +293,14 @@ function Scout({ binding, denied, forget, languages }: {
       if (!res.ok) throw new Error();
       if (path === 'scout/history' || path === 'scout/forget') {
         const choices = await res.json() as ScoutChoice[];
-        if (seq === current.current) setHistory(choices);
+        if (seq === current.current) {
+          setHistory(choices);
+          if (path === 'scout/forget') setCharts(null);
+        }
       } else if (vote) {
         setList(old => old && { ...old, results: old.results.map(book =>
           book.providerId === vote.providerId ? { ...book, verdict: vote.verdict } : book) });
+        setCharts(null);
       } else {
         const next = await res.json() as ScoutList;
         if (seq === current.current) {
@@ -259,68 +320,183 @@ function Scout({ binding, denied, forget, languages }: {
   }
 
   const canRefine = turns.length > 0 && turns.length <= MAX_SCOUT_REFINEMENTS;
+  const activeChart = charts?.sources.find((source) => source.id === activeChartId) ?? charts?.sources[0] ?? null;
+  const visibleChartBooks = activeChart
+    ? activeChart.books.filter((book) => !hideOwnedCharts || !book.inLibrary)
+    : [];
+
+  function searchChartBook(book: ListenerChartBook) {
+    const query = `${book.title} ${book.author}`.trim().slice(0, 160);
+    setKeywordSeed(query);
+    setMode('keyword');
+    setTurns([]);
+    setHistory(null);
+    void submit('scout', { query });
+  }
 
   return <fieldset disabled={busy} aria-busy={busy}>
-    <form key={mode} className="ls-panel ls-form ls-scout" onSubmit={event => {
-      event.preventDefault();
-      const form = event.currentTarget;
-      const data = new FormData(form);
-      const query = String(data.get('query') ?? '').trim();
-      const maxHours = data.get('hours') ? Number(data.get('hours')) : undefined;
-      if (!query || query.length > 160) {
-        setError(query ? 'Use up to 160 characters.' : mode === 'describe'
-          ? 'Describe the audiobook you want.' : 'Enter a title, author or keyword.');
-        return;
-      }
-      const { language, abridged } = readEdition(data);
-      const turn: ScoutSearchTurn = {
-        query, maxHours, ...(language ? { language } : {}), ...(abridged == null ? {} : { abridged }),
-      };
-      if (mode === 'keyword') {
-        void submit('scout', turn);
-        return;
-      }
-      const submitter = (event.nativeEvent as SubmitEvent).submitter;
-      const refine = canRefine && !(submitter instanceof HTMLButtonElement && submitter.value === 'fresh');
-      const previous = refine ? turns : [];
-      if (!refine) setTurns([]);
-      void submit('scout', { ...turn, mode, ...(refine ? { previous } : {}) },
-        undefined, { turns: [...previous, turn], refine, form });
-    }}>
+    <div className="ls-panel ls-form ls-scout">
       <div><h2>Find audiobooks beyond your library</h2>
-        <p>{mode === 'describe' ? 'Scout sends search terms derived from your description to Apple Books.'
-          : 'Scout sends your search terms to Apple Books.'} Your preferences, votes and listening history stay on this server.</p>
+        <p>{mode === 'charts' ? 'Browse public bestseller charts filtered privately against your library and hidden Scout titles.'
+          : mode === 'describe' ? 'Scout sends search terms derived from your description to Apple Books. Your preferences, votes and listening history stay on this server.'
+          : 'Scout sends your search terms to Apple Books. Your preferences, votes and listening history stay on this server.'}</p>
       </div>
       <div className="ls-tools" role="group" aria-label="Scout search mode">
         <button type="button" aria-pressed={mode === 'keyword'} onClick={() => changeMode('keyword')}>Keywords</button>
         <button type="button" aria-pressed={mode === 'describe'} onClick={() => changeMode('describe')}>Describe</button>
+        <button type="button" aria-pressed={mode === 'charts'} onClick={() => changeMode('charts')}>Top charts</button>
       </div>
-      <div className="ls-tools">
-        <label>{mode === 'describe' ? 'What would you like to listen to?' : 'Title, author or keywords'}
-          <input type="search" name="query" autoComplete="off" required maxLength={160}
-            placeholder={mode === 'describe' ? 'A cozy mystery by the sea' : 'Coastal mystery'} />
-        </label>
-        <label>Max hours (optional)<input type="number" name="hours" min="0.1" max="100" step="0.1" placeholder="Any length" /></label>
-      </div>
-      <EditionFields languages={languages} />
-      <small>Language and edition filters require explicit catalog labels, so matches may be sparse.
-        {canRefine && ' Leave a filter at Any to keep the current search’s constraint, or start a new search to clear it.'}</small>
-      <div className="ls-tools">
-        {canRefine && <button type="submit" className="ls-primary">Refine results</button>}
-        <button type="submit" value="fresh" className={canRefine ? undefined : 'ls-primary'}>
-          {mode === 'describe' && turns.length ? 'Start new search' : 'Search Scout'}
-        </button>
-      </div>
-      {mode === 'describe' && <small>{canRefine ? 'Try “Make it lighter, still no horror” to refine the current search.'
-        : turns.length ? 'Start a new search to use a different description.'
-        : 'Try “A beachy detective novel” or “By John Grisham, under ten hours.”'}</small>}
-      <div className="ls-tools">
-        <button type="button" onClick={() => submit('scout/history', {})}>My Scout votes</button>
-        <small>Many titles have no runtime and drop out when you set a time limit.</small>
-      </div>
-    </form>
-    {busy && <p role="status">Updating Scout…</p>}
+      {mode === 'charts' ? (
+        <div className="ls-chart-controls">
+          <div className="ls-tools" role="group" aria-label="Chart source">
+            {charts?.sources.map((source) => (
+              <button
+                key={source.id}
+                type="button"
+                aria-pressed={activeChart?.id === source.id}
+                onClick={() => setActiveChartId(source.id)}
+              >
+                {source.label} ({source.books.length})
+              </button>
+            ))}
+          </div>
+          <div className="ls-tools">
+            <label className="ls-chart-toggle">
+              <input
+                type="checkbox"
+                checked={hideOwnedCharts}
+                onChange={(event) => setHideOwnedCharts(event.target.checked)}
+              />
+              Hide books in my library
+            </label>
+            <button type="button" onClick={() => void loadCharts()}>
+              <RefreshCw />Refresh charts
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form key={mode + ':' + keywordSeed} className="ls-form ls-scout-form" onSubmit={event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const data = new FormData(form);
+          const query = String(data.get('query') ?? '').trim();
+          const maxHours = data.get('hours') ? Number(data.get('hours')) : undefined;
+          if (!query || query.length > 160) {
+            setError(query ? 'Use up to 160 characters.' : mode === 'describe'
+              ? 'Describe the audiobook you want.' : 'Enter a title, author or keyword.');
+            return;
+          }
+          const { language, abridged } = readEdition(data);
+          const turn: ScoutSearchTurn = {
+            query, maxHours, ...(language ? { language } : {}), ...(abridged == null ? {} : { abridged }),
+          };
+          if (mode === 'keyword') {
+            void submit('scout', turn);
+            return;
+          }
+          const submitter = (event.nativeEvent as SubmitEvent).submitter;
+          const refine = canRefine && !(submitter instanceof HTMLButtonElement && submitter.value === 'fresh');
+          const previous = refine ? turns : [];
+          if (!refine) setTurns([]);
+          void submit('scout', { ...turn, mode, ...(refine ? { previous } : {}) },
+            undefined, { turns: [...previous, turn], refine, form });
+        }}>
+          <div className="ls-tools">
+            <label>{mode === 'describe' ? 'What would you like to listen to?' : 'Title, author or keywords'}
+              <input type="search" name="query" autoComplete="off" required maxLength={160}
+                defaultValue={mode === 'keyword' ? keywordSeed : undefined}
+                placeholder={mode === 'describe' ? 'A cozy mystery by the sea' : 'Coastal mystery'} />
+            </label>
+            <label>Max hours (optional)<input type="number" name="hours" min="0.1" max="100" step="0.1" placeholder="Any length" /></label>
+          </div>
+          <EditionFields languages={languages} />
+          <small>Language and edition filters require explicit catalog labels, so matches may be sparse.
+            {canRefine && ' Leave a filter at Any to keep the current search’s constraint, or start a new search to clear it.'}</small>
+          <div className="ls-tools">
+            {canRefine && <button type="submit" className="ls-primary">Refine results</button>}
+            <button type="submit" value="fresh" className={canRefine ? undefined : 'ls-primary'}>
+              {mode === 'describe' && turns.length ? 'Start new search' : 'Search Scout'}
+            </button>
+          </div>
+          {mode === 'describe' && <small>{canRefine ? 'Try “Make it lighter, still no horror” to refine the current search.'
+            : turns.length ? 'Start a new search to use a different description.'
+            : 'Try “A beachy detective novel” or “By John Grisham, under ten hours.”'}</small>}
+          <div className="ls-tools">
+            <button type="button" onClick={() => submit('scout/history', {})}>My Scout votes</button>
+            <small>Many titles have no runtime and drop out when you set a time limit.</small>
+          </div>
+        </form>
+      )}
+    </div>
+    {busy && <p role="status">{mode === 'charts' ? 'Loading top charts…' : 'Updating Scout…'}</p>}
     {error && <p role="alert">{error}</p>}
+    {mode === 'charts' && activeChart && (
+      <section className="ls-chart-section" aria-label={activeChart.label}>
+        {activeChart.status === 'stale' && (
+          <p role="status" className="ls-chart-notice">Showing cached chart while this source refreshes.</p>
+        )}
+        {activeChart.status === 'unavailable' && (
+          <p role="status" className="ls-chart-notice">This chart is temporarily unavailable.</p>
+        )}
+        {activeChart.status === 'empty' && (
+          <p role="status" className="ls-chart-notice">No chart entries are available right now.</p>
+        )}
+        {activeChart.status !== 'unavailable' && activeChart.status !== 'empty' && !visibleChartBooks.length && (
+          <p role="status" className="ls-chart-notice">
+            {hideOwnedCharts && activeChart.books.length > 0
+              ? 'Every book on this chart is already in your library.'
+              : 'No chart entries are available right now.'}
+          </p>
+        )}
+        <div className="ls-grid">
+          {visibleChartBooks.map((book) => (
+            <article className="ls-panel ls-chart-card" key={`${activeChart.id}-${book.rank}-${book.title}`}>
+              <div className="ls-chart-head">
+                {book.coverUrl && (
+                  <img
+                    className="ls-chart-cover"
+                    src={book.coverUrl}
+                    alt=""
+                    loading="lazy"
+                    onError={(event) => { event.currentTarget.hidden = true; }}
+                  />
+                )}
+                <div className="ls-chart-meta">
+                  <span className="ls-chart-rank">#{book.rank}</span>
+                  <h2>{book.title}</h2>
+                  <p>{book.author}</p>
+                </div>
+              </div>
+              {(book.finished || book.inLibrary || book.note) && (
+                <div className="ls-chart-badges">
+                  {book.finished && <span className="ls-chart-badge ls-chart-badge-finished">Finished</span>}
+                  {!book.finished && book.inLibrary && <span className="ls-chart-badge ls-chart-badge-owned">In your library</span>}
+                  {book.note && <span className="ls-chart-badge">{book.note}</span>}
+                </div>
+              )}
+              {book.description && <p className="ls-chart-desc">{book.description}</p>}
+              <div className="ls-tools">
+                <button type="button" onClick={() => searchChartBook(book)}>Search in Scout</button>
+                {book.storeUrl && (
+                  <a href={book.storeUrl} rel="noreferrer" target="_blank">View listing ↗</a>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+        {activeChart.attributionUrl && (
+          <p className="ls-chart-footer">
+            <a href={activeChart.attributionUrl} rel="noreferrer" target="_blank">
+              View full chart on {activeChart.label} ↗
+            </a>
+            {activeChart.publicationDate && <small> · Updated {activeChart.publicationDate}</small>}
+          </p>
+        )}
+      </section>
+    )}
+    {mode === 'charts' && charts && !charts.sources.length && !busy && (
+      <p role="status">No top charts are available right now.</p>
+    )}
     {history && <section>
       <h2>My Scout votes</h2>
       <p>Votes follow matching books into your library. Changing or clearing a vote in Library takes priority.</p>
@@ -453,7 +629,7 @@ function Collection({ shelf, change, shown, denied, forget, libraryLanguages }: 
   </>;
 }
 
-export default function ListenerApp() {
+export default function ListenerApp({ onOperatorLogin }: { onOperatorLogin?: () => void } = {}) {
   const [shelf, setShelf] = useState<Shelf | null>(null);
   const [unconfirmed, setUnconfirmed] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -463,6 +639,8 @@ export default function ListenerApp() {
   const channel = useRef<BroadcastChannel | null>(null);
   const started = useRef(false);
   const lastShown = useRef<Pick<Shelf, 'binding' | 'slateId'> | null>(null);
+  const onOperatorLoginRef = useRef(onOperatorLogin);
+  useEffect(() => { onOperatorLoginRef.current = onOperatorLogin; }, [onOperatorLogin]);
 
   // Invalidate a pending report before React paints a replacement shelf,
   // even when the replacement arrives while the Library tab is open.
@@ -505,6 +683,11 @@ export default function ListenerApp() {
       }
       if (action === 'login' && res.ok) {
         channel.current?.postMessage('clear');
+        if (res.headers.get('x-audioshelf-operator') === '1') {
+          clear();
+          onOperatorLoginRef.current?.();
+          return;
+        }
         res = await post('open', {});
         if (seq !== generation.current) return;
       }

@@ -65,11 +65,11 @@ grades (`0`–`3`) are supplied.
 | Metric | Type | Source | Purpose |
 | --- | --- | --- | --- |
 | **Hard-filter violations** | Automated | `detectHardFilterViolations` | Independently re-verifies every ranked item against all hard constraints; **must be 0** |
-| **Duplicate editions** | Automated | `detectDuplicateEditions` | Flags duplicate `(normalized title, author)` pairs (incl. `(Unabridged)`/`(Abridged)` and diacritics) plus shared ASIN/ISBN in top 5 |
-| **Series-order mistakes** | Automated | `detectSeriesOrderMistakes` | Flags non-entry starting points (e.g., Book 17 with no history), skipped volumes after completed books, and later volumes outranking earlier ones in top 5 |
+| **Duplicate editions** | Automated | `detectDuplicateEditions` | Distinguishes `confirmed` duplicates (normalized `(title, author)` match, even without IDs) from `maybe` matches (ISBN/ASIN-only collisions across distinct titles) in top 5 |
+| **Series-order mistakes** | Automated | `detectSeriesOrderMistakes` | Flags non-entry starting points (e.g., Book 17 with no history), skipped volumes after completed books, and later volumes outranking earlier ones in top 5 (supports optional `episodicSeries` exemption) |
 | **Author diversity** | Automated | `measureAuthorDiversity` | Computes `uniqueAuthors / knownAuthorCount`, max books by one author, and repeated-author lists in top 5 |
 | **Personalization impact** | Automated (+ optional Δ) | `comparePersonalizationImpact` | Verifies identical candidate pools with taste off vs on; measures top-5 overlap, Jaccard, top-1 change, rank shifts, hard-filter preservation, and optional relevance deltas |
-| **Relevance@5** | Judgment-based | `measureRelevanceMetrics` | Mean relevance grade (`0`–`3`) across the first five recommendations |
+| **Relevance@5** | Judgment-based | `measureRelevanceMetrics` | Mean relevance grade (`0`–`3` in `0.5` steps) across the first five recommendations |
 | **NDCG@5** | Judgment-based | `measureRelevanceMetrics` | Discounted cumulative gain at rank 5 normalized by the ideal graded ordering (`null` if ideal DCG is 0) |
 | **Precision@5** | Judgment-based | `measureRelevanceMetrics` | Proportion of top-5 recommendations graded appealing (`≥ 2`) |
 | **First appealing result** | Judgment-based | `measureRelevanceMetrics` | 1-based rank of the first result graded appealing (`≥ 2`), plus MRR (`1 / rank`) |
@@ -205,6 +205,12 @@ directory outside Git:
    using a private copy. Markdown output provides summary metrics only.
    A hard-filter violation exits with code 2. Empty judgment maps, unknown query IDs
    and book IDs outside the eligible pool are invalid.
-7. **Re-run with approved judgments JSON** (`--judgments /path/to/private-eval/judgments.json`)
-   to compute human-reviewed Relevance@5, NDCG@5, Precision@5, first appealing
-   rank, and MRR before deciding whether to adjust ranking weights.
+7. **Re-run with approved judgments JSON** (`--judgments /path/to/private-eval/judgments.json`, supporting `0.5` steps)
+   and optionally `--listener-id <id>` (to evaluate taste off vs. on against a
+   private `listener_profiles` row rather than legacy `rec_feedback`) to compute
+   human-reviewed Relevance@5, NDCG@5, Precision@5, first appealing rank, MRR,
+   and personalization impact before deciding whether to adjust ranking weights.
+   Note: `--listener-id` currently feeds the listener's explicit/implicit signals
+   into the shared retrieval ranker's `buildTasteProfile` (not `listenerShelf.ts`'s
+   `listenerTaste`, which clusters explicit and implicit sources separately and
+   retains singleton modes).

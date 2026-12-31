@@ -5,6 +5,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { z } from 'zod';
 
+import { applyImplicitFeedback } from '../feedback/listeningSignals.js';
 import type { ListeningProgress, RecFeedback } from '../types.js';
 import { parseAcceptanceQueryFile, runAcceptanceHarness } from './acceptance.js';
 import {
@@ -24,8 +25,29 @@ import {
   SYNTHETIC_RANKING_CONFIGS,
 } from './syntheticEvaluation.js';
 
-const relevanceGradeSchema = z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3)]);
+const relevanceGradeSchema = z.union([
+  z.literal(0),
+  z.literal(0.5),
+  z.literal(1),
+  z.literal(1.5),
+  z.literal(2),
+  z.literal(2.5),
+  z.literal(3),
+]);
 const judgmentsFileSchema = z.record(z.string().min(1), z.record(z.string().min(1), relevanceGradeSchema));
+
+const listenerVerdictSchema = z.enum(['accepted', 'rejected']);
+
+const listenerProgressSnapshotSchema = z.object({
+  bookId: z.string().min(1),
+  progress: z.number().finite().min(0).max(1),
+  isFinished: z.boolean(),
+  startedAt: z.number().finite().nullable(),
+  finishedAt: z.number().finite().nullable(),
+  timeListening: z.number().finite().min(0),
+  lastPlayedAt: z.number().finite().nullable(),
+  updatedAt: z.number().finite(),
+});
 
 export interface OfflineEvalCliDeps {
   writeOut?: (text: string) => void;
@@ -37,7 +59,7 @@ export function offlineEvalCliUsage(): string {
   return `Usage:
   npm run eval:ranking:synthetic -- [--format json|markdown]
   npm run eval:ranking:synthetic -- --emit-dir <output-dir> [--format json|markdown]
-  npm run eval:ranking:synthetic -- --snapshot <snapshot.db> --queries <queries.json> [--judgments <judgments.json>] [--format json|markdown]
+  npm run eval:ranking:synthetic -- --snapshot <snapshot.db> --queries <queries.json> [--judgments <judgments.json>] [--listener-id <id>] [--format json|markdown]
 
 Runs the offline ranking evaluation across all 7 comparison configurations and
 computes automated and (when supplied) judgment-based quality metrics without
@@ -51,6 +73,7 @@ interface ParsedArgs {
   snapshotPath?: string;
   queriesPath?: string;
   judgmentsPath?: string;
+  listenerId?: number;
 }
 
 function parseArgs(args: readonly string[]): ParsedArgs {
@@ -62,6 +85,7 @@ function parseArgs(args: readonly string[]): ParsedArgs {
   let snapshotPath: string | undefined;
   let queriesPath: string | undefined;
   let judgmentsPath: string | undefined;
+  let listenerId: number | undefined;
 
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
@@ -86,6 +110,12 @@ function parseArgs(args: readonly string[]): ParsedArgs {
       if (!value) throw new Error(offlineEvalCliUsage());
       judgmentsPath = value;
       index += 1;
+    } else if (flag === '--listener-id') {
+      if (!value || !/^[1-9]\d*$/.test(value)) throw new Error(offlineEvalCliUsage());
+      const parsedId = Number(value);
+      if (!Number.isSafeInteger(parsedId)) throw new Error(offlineEvalCliUsage());
+      listenerId = parsedId;
+      index += 1;
     } else {
       throw new Error(offlineEvalCliUsage());
     }
@@ -93,13 +123,13 @@ function parseArgs(args: readonly string[]): ParsedArgs {
 
   if (snapshotPath || queriesPath) {
     if (!snapshotPath || !queriesPath || emitDir) throw new Error(offlineEvalCliUsage());
-    return { mode: 'snapshot', format, snapshotPath, queriesPath, judgmentsPath };
+    return { mode: 'snapshot', format, snapshotPath, queriesPath, judgmentsPath, listenerId };
   }
-  if (judgmentsPath) throw new Error(offlineEvalCliUsage());
+  if (judgmentsPath || listenerId !== undefined) throw new Error(offlineEvalCliUsage());
   return { mode: 'synthetic', format, emitDir };
 }
 
-function loadOptionalSnapshotExtras(snapshotPath: string): {
+function loadOptionalSnapshotExtras(snapshotPath: string, listenerId?: number): {
   hardcoverPayloads: Map<string, unknown>;
   feedback: RecFeedback[];
   progress: ListeningProgress[];
@@ -132,56 +162,118 @@ function loadOptionalSnapshotExtras(snapshotPath: string): {
         }
       }
     }
-    if (tables.has('rec_feedback')) {
-      const rows = db.prepare(
-        'SELECT id, book_id, external_key, query_text, verdict, source, weight, created_at FROM rec_feedback ORDER BY id'
-      ).all() as Array<{
-        id: number;
-        book_id: string | null;
-        external_key: string | null;
-        query_text: string;
-        verdict: RecFeedback['verdict'];
-        source: RecFeedback['source'];
-        weight: number;
-        created_at: number;
-      }>;
-      for (const row of rows) {
-        feedback.push({
-          id: row.id,
-          bookId: row.book_id,
-          externalKey: row.external_key,
-          queryText: row.query_text,
-          verdict: row.verdict,
-          source: row.source,
-          weight: row.weight,
-          createdAt: row.created_at,
+    if (listenerId !== undefined) {
+      if (!tables.has('listener_profiles')) {
+        throw new Error('snapshot does not contain listener_profiles table');
+      }
+      const profile = db.prepare('SELECT id FROM listener_profiles WHERE id = ?').get(listenerId) as
+        | { id: number }
+        | undefined;
+      if (!profile) {
+        throw new Error(`listener profile ${listenerId} not found in snapshot`);
+      }
+      if (tables.has('listener_choices')) {
+        const rows = db.prepare(
+          'SELECT book, verdict, voted_at FROM listener_choices WHERE listener = ? AND verdict IS NOT NULL ORDER BY book'
+        ).all(listenerId) as Array<{
+          book: string;
+          verdict: 'accepted' | 'rejected';
+          voted_at: number | null;
+        }>;
+        rows.forEach((row, index) => {
+          feedback.push({
+            id: index + 1,
+            bookId: row.book,
+            externalKey: null,
+            queryText: '(listener choice)',
+            verdict: listenerVerdictSchema.parse(row.verdict),
+            source: 'explicit',
+            weight: 1,
+            createdAt: row.voted_at ?? 0,
+          });
         });
       }
-    }
-    if (tables.has('listening_progress')) {
-      const rows = db.prepare(
-        'SELECT book_id, progress, is_finished, started_at, finished_at, time_listening, last_played_at, updated_at FROM listening_progress ORDER BY book_id'
-      ).all() as Array<{
-        book_id: string;
-        progress: number;
-        is_finished: number;
-        started_at: number | null;
-        finished_at: number | null;
-        time_listening: number;
-        last_played_at: number | null;
-        updated_at: number;
-      }>;
-      for (const row of rows) {
-        progress.push({
-          bookId: row.book_id,
-          progress: row.progress,
-          isFinished: row.is_finished === 1,
-          startedAt: row.started_at,
-          finishedAt: row.finished_at,
-          timeListening: row.time_listening,
-          lastPlayedAt: row.last_played_at,
-          updatedAt: row.updated_at,
+      if (tables.has('listener_progress')) {
+        const rows = db.prepare(
+          'SELECT snapshot FROM listener_progress WHERE listener = ? ORDER BY book'
+        ).all(listenerId) as Array<{ snapshot: string }>;
+        for (const row of rows) {
+          const parsed = listenerProgressSnapshotSchema.parse(JSON.parse(row.snapshot) as unknown);
+          progress.push(parsed);
+        }
+      }
+      // Compute deterministic `now` from the listener's own records before
+      // deriving implicit abandonment/finish verdicts.
+      let listenerNow = -Infinity;
+      for (const row of feedback) {
+        if (row.createdAt > listenerNow) listenerNow = row.createdAt;
+      }
+      for (const row of progress) {
+        const stamp = row.finishedAt ?? row.lastPlayedAt ?? row.updatedAt;
+        if (stamp > listenerNow) listenerNow = stamp;
+      }
+      const effectiveNow = Number.isFinite(listenerNow) ? listenerNow : SYNTHETIC_EVAL_NOW;
+      let nextId = feedback.length + 1;
+      applyImplicitFeedback(progress, effectiveNow, (row) => {
+        feedback.push({
+          ...row,
+          id: nextId++,
+          source: 'implicit',
+          externalKey: null,
         });
+      });
+    } else {
+      if (tables.has('rec_feedback')) {
+        const rows = db.prepare(
+          'SELECT id, book_id, external_key, query_text, verdict, source, weight, created_at FROM rec_feedback ORDER BY id'
+        ).all() as Array<{
+          id: number;
+          book_id: string | null;
+          external_key: string | null;
+          query_text: string;
+          verdict: RecFeedback['verdict'];
+          source: RecFeedback['source'];
+          weight: number;
+          created_at: number;
+        }>;
+        for (const row of rows) {
+          feedback.push({
+            id: row.id,
+            bookId: row.book_id,
+            externalKey: row.external_key,
+            queryText: row.query_text,
+            verdict: row.verdict,
+            source: row.source,
+            weight: row.weight,
+            createdAt: row.created_at,
+          });
+        }
+      }
+      if (tables.has('listening_progress')) {
+        const rows = db.prepare(
+          'SELECT book_id, progress, is_finished, started_at, finished_at, time_listening, last_played_at, updated_at FROM listening_progress ORDER BY book_id'
+        ).all() as Array<{
+          book_id: string;
+          progress: number;
+          is_finished: number;
+          started_at: number | null;
+          finished_at: number | null;
+          time_listening: number;
+          last_played_at: number | null;
+          updated_at: number;
+        }>;
+        for (const row of rows) {
+          progress.push({
+            bookId: row.book_id,
+            progress: row.progress,
+            isFinished: row.is_finished === 1,
+            startedAt: row.started_at,
+            finishedAt: row.finished_at,
+            timeListening: row.time_listening,
+            lastPlayedAt: row.last_played_at,
+            updatedAt: row.updated_at,
+          });
+        }
       }
     }
   } finally {
@@ -231,7 +323,7 @@ export function runOfflineEvalCli(args: readonly string[], deps: OfflineEvalCliD
 
     const queryFile = parseAcceptanceQueryFile(JSON.parse(fs.readFileSync(queriesPath, 'utf8')) as unknown);
     const snapshot = loadReadonlyAcceptanceSnapshot(snapshotPath, queryFile.embeddingModel);
-    const extras = loadOptionalSnapshotExtras(snapshotPath);
+    const extras = loadOptionalSnapshotExtras(snapshotPath, parsed.listenerId);
     if (parsed.mode === 'snapshot') {
       let maxTimestamp = -Infinity;
       for (const row of extras.feedback) {

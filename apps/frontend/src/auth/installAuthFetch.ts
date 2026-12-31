@@ -50,6 +50,7 @@ export function installAuthFetch(target: { fetch: typeof fetch } = globalThis): 
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     const token = getAccessToken();
     if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
+    if (!headers.has("X-Audioshelf-Operator")) headers.set("X-Audioshelf-Operator", "1");
 
     const response = await original(input, { ...init, headers });
 

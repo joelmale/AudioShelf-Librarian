@@ -77,12 +77,12 @@ export function mapItemToBook(item: ABSLibraryItem, now: number, libraryId?: str
   let series: string | null = null;
   let seriesSequence: number | null = null;
   if (meta.series && meta.series.length > 0 && meta.series[0]) {
-    series = meta.series[0].name;
-    seriesSequence = coerceSequence(meta.series[0].sequence);
+    series = meta.series[0].name?.trim() || null;
+    seriesSequence = series ? coerceSequence(meta.series[0].sequence) : null;
   } else if (meta.seriesName) {
     const parsed = parseSeriesName(meta.seriesName);
-    series = parsed.name || null;
-    seriesSequence = parsed.sequence;
+    series = parsed.name?.trim() || null;
+    seriesSequence = series ? parsed.sequence : null;
   }
 
   const duration =

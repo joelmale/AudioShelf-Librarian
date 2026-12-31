@@ -51,3 +51,26 @@ describe('mapItemToBook narrator parsing', () => {
     expect(book.narrator).toEqual(['Jefferson Mays']);
   });
 });
+
+describe('mapItemToBook series whitespace normalization', () => {
+  it('maps whitespace-only series and seriesName to null and clears orphan sequence', () => {
+    const fromArray = mapItemToBook(
+      {
+        id: 'ws-1',
+        media: { metadata: { title: 'Solo', series: [{ name: '   ', sequence: '2' }] } },
+      } as ABSLibraryItem,
+      Date.now(),
+    );
+    const fromName = mapItemToBook(
+      {
+        id: 'ws-2',
+        media: { metadata: { title: 'Solo 2', seriesName: '   #3' } },
+      } as ABSLibraryItem,
+      Date.now(),
+    );
+    expect(fromArray.series).toBeNull();
+    expect(fromArray.seriesSequence).toBeNull();
+    expect(fromName.series).toBeNull();
+    expect(fromName.seriesSequence).toBeNull();
+  });
+});
