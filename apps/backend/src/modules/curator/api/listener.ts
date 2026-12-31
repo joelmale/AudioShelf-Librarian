@@ -16,8 +16,14 @@ import { buildGenreAliasLookup } from '../core/feedback/genreMatching.js';
 import { listenerShelf } from '../core/feedback/listenerShelf.js';
 import { rankScout, resolveScoutVotes, scoutSearch, scoutVote } from '../core/feedback/listenerScout.js';
 import { discoverScout, interpretScout } from '../core/feedback/scoutIntent.js';
+import {
+  buildListenerCharts,
+  createListenerChartsProvider,
+  type ChartFeedFetcher,
+} from '../core/feedback/listenerCharts.js';
 import { searchScoutCatalog } from '../core/externalAudiobookLookup.js';
 import { ABSAuthError } from '../core/errors.js';
+import { SettingsStore } from '../../../config/settings.js';
 import type { ApiServices } from './services.js';
 
 const options = { secure: true, httpOnly: true, sameSite: 'strict' as const, path: '/' };
@@ -29,10 +35,23 @@ export function listenerRouter(
   services: Pick<ApiServices, 'db' | 'config'>,
   request: typeof fetch = fetch,
   sharedSessions?: ListenerSessions,
+  chartOptions?: { fetchCharts?: ChartFeedFetcher; chartsTtlMs?: number },
 ) {
   const { db, config } = services;
   const server = normalizeAbsListenerServer(config.absUrl);
   const sessions = sharedSessions ?? new ListenerSessions(server, request);
+  const chartsProvider = createListenerChartsProvider({
+    db,
+    fetchFeeds: chartOptions?.fetchCharts,
+    ttlMs: chartOptions?.chartsTtlMs,
+    getNytApiKey: () => {
+      try {
+        return SettingsStore.getInstance().getSettings().nytApiKey;
+      } catch {
+        return undefined;
+      }
+    },
+  });
   const router = Router();
   router.use((req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
@@ -134,6 +153,35 @@ export function listenerRouter(
     sessions.check(id, binding);
     const { slateId, providerId, verdict } = input.data;
     res.sendStatus(db.listener(server, user).scout.vote(slateId, providerId, verdict, Date.now()) ? 204 : 404);
+  });
+
+  type VerifiedListenerSession = Awaited<ReturnType<ListenerSessions['verify']>>;
+  const chartsLimit = rateLimit({
+    windowMs: 60_000, limit: 12,
+    keyGenerator: (_req, res) => (res.locals.chartsSession as VerifiedListenerSession).id,
+  });
+  router.post('/scout/charts', async (req, res, next) => {
+    if (!empty.safeParse(req.body).success) { res.sendStatus(400); return; }
+    const session = await sessions.verify(key(req), req.get('x-listener-binding') ?? '');
+    res.locals.chartsSession = session;
+    next();
+  }, chartsLimit, async (req, res) => {
+    const id = key(req);
+    const { client, id: user, binding } = res.locals.chartsSession as VerifiedListenerSession;
+    let loaded: Awaited<ReturnType<typeof chartsProvider.load>>;
+    try {
+      loaded = await chartsProvider.load();
+    } catch {
+      sessions.check(id, binding);
+      res.sendStatus(503);
+      return;
+    }
+    const visible = await client.visibleBookIds();
+    sessions.check(id, binding);
+    const books = db.getAllBooks().filter(book => visible.has(book.id));
+    const store = db.listener(server, user);
+    const state = resolveScoutVotes(books, store.read(new Set(books.map(b => b.id)), visible), store.scout.votes());
+    res.json(buildListenerCharts(loaded.feeds, books, state, Date.now(), loaded.fetchedAt));
   });
 
   router.post(['/open', '/sync', '/refresh', '/change', '/shown'], async (req, res) => {

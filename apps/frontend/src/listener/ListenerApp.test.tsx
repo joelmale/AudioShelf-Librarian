@@ -602,3 +602,211 @@ it('saves narrator names with commas directly from uncommitted form fields', asy
     ...shelf.preferences, narrators: ['Bray, R.C.'], avoidNarrators: ['Reader, A.'],
   });
 });
+
+it('browses Top charts in Scout, filters owned books, switches sources, and hands off to Keyword search', async () => {
+  const chartsPayload = {
+    fetchedAt: Date.now(),
+    sources: [
+      {
+        id: 'audible',
+        label: 'Audible',
+        status: 'ready',
+        attributionUrl: 'https://www.audible.com/charts/best',
+        publicationDate: null,
+        books: [
+          {
+            rank: 1,
+            title: 'Owned Chart Hit',
+            author: 'Leaf',
+            coverUrl: null,
+            description: 'Already in your library.',
+            storeUrl: 'https://www.audible.com/pd/B000000001',
+            inLibrary: true,
+            finished: false,
+            note: 'You listened to this author',
+          },
+          {
+            rank: 2,
+            title: 'Harbor Light',
+            author: 'Bay Author',
+            coverUrl: null,
+            description: 'A fresh mystery pick.',
+            storeUrl: null,
+            inLibrary: false,
+            finished: false,
+            note: 'Favorite author',
+          },
+        ],
+      },
+      {
+        id: 'apple',
+        label: 'Apple Books',
+        status: 'stale',
+        attributionUrl: 'https://books.apple.com/us/charts/audiobooks',
+        publicationDate: '2026-12-01',
+        books: [
+          {
+            rank: 1,
+            title: 'Apple Pick',
+            author: 'Orchard Writer',
+            coverUrl: null,
+            description: null,
+            storeUrl: null,
+            inLibrary: false,
+            finished: false,
+            note: null,
+          },
+        ],
+      },
+    ],
+  };
+
+  const mock = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(chartsPayload))
+    .mockResolvedValueOnce(Response.json({
+      slateId: 'chart-search',
+      results: [{ providerId: 88, title: 'Harbor Light', author: 'Bay Author', genre: 'Mystery', durationSeconds: 3600, reason: 'Favorite author', verdict: null }],
+      missingRuntimes: false,
+    }));
+
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find((b) => b.textContent === label)!.click());
+
+  await click('Scout');
+  await click('Top charts');
+
+  expect(mock.mock.calls[2]![0]).toBe('/api/listener/scout/charts');
+  expect(new Headers(mock.mock.calls[2]![1]!.headers).get('x-listener-binding')).toBe('first');
+  expect(element.textContent).toContain('Owned Chart Hit');
+  expect(element.textContent).toContain('In your library');
+  expect(element.textContent).toContain('Harbor Light');
+  expect(element.textContent).toContain('Favorite author');
+
+  // Toggle hide owned books.
+  const hideOwned = element.querySelector<HTMLInputElement>('.ls-chart-toggle input[type=checkbox]')!;
+  await act(async () => hideOwned.click());
+  expect(element.textContent).not.toContain('Owned Chart Hit');
+  expect(element.textContent).toContain('Harbor Light');
+
+  // Switch source tab to Apple Books (shows stale notice).
+  await click('Apple Books (1)');
+  expect(element.textContent).toContain('Showing cached chart while this source refreshes.');
+  expect(element.textContent).toContain('Apple Pick');
+
+  // Switch back to Audible and hand off "Harbor Light" to Keyword search.
+  await click('Audible (2)');
+  const searchBtn = Array.from(element.querySelectorAll('button')).find((b) => b.textContent === 'Search in Scout')!;
+  await act(async () => searchBtn.click());
+  expect(mock.mock.calls[3]![0]).toBe('/api/listener/scout');
+  expect(JSON.parse(String(mock.mock.calls[3]![1]!.body))).toEqual({ query: 'Harbor Light Bay Author' });
+  expect(element.textContent).toContain('60 min');
+});
+
+it('handles Top charts 503 failure and 401 denial safely', async () => {
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }));
+
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find((b) => b.textContent === label)!.click());
+
+  await click('Scout');
+  await click('Top charts');
+  expect(element.querySelector('[role=alert]')?.textContent).toContain('Could not load top charts');
+
+  await click('Refresh charts');
+  expect(element.querySelector('input[name=password]')).toBeTruthy();
+  expect(element.textContent).not.toContain('Sam');
+});
+
+it('handles Top charts 429, 403, unavailable notice, cover error hiding, and Scout restore cache invalidation', async () => {
+  const chartsWithCover = {
+    fetchedAt: Date.now(),
+    sources: [
+      {
+        id: 'audible',
+        label: 'Audible',
+        status: 'unavailable',
+        attributionUrl: 'https://www.audible.com/charts/best',
+        publicationDate: null,
+        books: [],
+      },
+      {
+        id: 'apple',
+        label: 'Apple Books',
+        status: 'ready',
+        attributionUrl: 'https://books.apple.com/us/charts/audiobooks',
+        publicationDate: null,
+        books: [
+          {
+            rank: 1,
+            title: 'Cover Book',
+            author: 'Leaf',
+            coverUrl: 'https://cdn.example.com/broken.jpg',
+            description: 'Book desc',
+            storeUrl: 'https://books.apple.com/us/audiobook/id9',
+            inLibrary: true,
+            finished: true,
+            note: null,
+          },
+        ],
+      },
+    ],
+  };
+
+  let chartsCalls = 0;
+  const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+    const path = String(url);
+    if (path === '/api/listener/open') return Response.json(shelf);
+    if (path === '/api/listener/shown') return new Response(null, { status: 204 });
+    if (path === '/api/listener/refresh') return Response.json(shelf);
+    if (path === '/api/listener/scout/history') {
+      return Response.json([{ slateId: 's1', providerId: 9, title: 'Restored', author: 'Bay', verdict: 'rejected' }]);
+    }
+    if (path === '/api/listener/scout/forget') return Response.json([]);
+    if (path === '/api/listener/scout/charts') {
+      chartsCalls += 1;
+      if (chartsCalls === 1) return new Response(null, { status: 429 });
+      if (chartsCalls === 2 || chartsCalls === 3) return Response.json(chartsWithCover);
+      return new Response(null, { status: 403 });
+    }
+    throw new Error(`Unexpected fetch: ${path}`);
+  });
+
+  const element = await render();
+  const click = (label: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find((b) => b.textContent === label)!.click());
+
+  await click('Scout');
+  await click('Top charts');
+  expect(element.querySelector('[role=alert]')?.textContent).toContain('Too many chart refreshes');
+
+  await click('Refresh charts');
+  expect(element.textContent).toContain('This chart is temporarily unavailable.');
+  await click('Apple Books (1)');
+  expect(element.textContent).toContain('Finished');
+  expect(element.textContent).not.toContain('In your library');
+  const img = element.querySelector<HTMLImageElement>('img.ls-chart-cover')!;
+  expect(img.hidden).toBe(false);
+  await act(async () => { img.dispatchEvent(new Event('error')); });
+  expect(img.hidden).toBe(true);
+  const storeLink = element.querySelector<HTMLAnchorElement>('a[href="https://books.apple.com/us/audiobook/id9"]')!;
+  expect(storeLink.getAttribute('rel')).toBe('noreferrer');
+
+  // Restoring a hidden Scout vote invalidates cached charts so switching back refetches.
+  await click('Keywords');
+  await click('My Scout votes');
+  await click('Restore title');
+  const chartCallsBefore = mock.mock.calls.filter(([url]) => url === '/api/listener/scout/charts').length;
+  await click('Top charts');
+  expect(mock.mock.calls.filter(([url]) => url === '/api/listener/scout/charts').length).toBe(chartCallsBefore + 1);
+
+  await click('Refresh charts');
+  expect(element.textContent).toContain('Your library access changed');
+});
