@@ -1,6 +1,6 @@
 # Current agent checkpoint
 
-## Listener recommendations — 2026-12-31
+## Listener recommendations — 2027-01-01
 
 Dockhand was healthy at `c62d599` with private listener shelves, Scout vote
 carryover and genre normalization. The [two-account checklist](AudioShelf-recommendation-review.md#first-release-test)
@@ -22,8 +22,10 @@ At `233186d`, two real ABS accounts passed local API checks for cancellation, st
 confirmation, repeat imports, library visibility and isolated choices after re-login.
 Temporary progress was cleared. Verify the portal after rollout.
 
-The local `codex/scout-narrator-series` branch adds [Scout narrator and series credits](abs-listener-profiles.md#scout-narrator-and-series-credits).
-Verify credit coverage and series matches on the deployed portal after rollout.
+[Scout narrator and series credits](abs-listener-profiles.md#scout-narrator-and-series-credits)
+are on main at `1226f4f`. CI, SAST, DAST and image publication passed.
+The local `codex/listener-scheduled-sync` branch adds [opt-in scheduled sync](abs-listener-profiles.md#scheduled-listening-history-sync).
+Test on staging with its own key and separate accounts before rollout.
 
 ## Narrated collection intake — 2026-12-14
 

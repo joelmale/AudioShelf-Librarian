@@ -3,12 +3,12 @@ import { z } from 'zod';
 import { absMediaProgressSchema } from '../modules/curator/core/types.js';
 import { ABSClient } from '../modules/curator/core/absClient.js';
 
-const identity = z.object({
+export const identity = z.object({
   id: z.string().min(1), username: z.string().min(1),
   type: z.string().optional(),
   isActive: z.literal(true), isLocked: z.boolean().optional(),
 });
-const loginResult = z.object({ user: z.object({
+export const loginResult = z.object({ user: z.object({
   id: z.string().min(1), accessToken: z.string().min(1), refreshToken: z.string().min(1),
   type: z.string().optional(),
 }) });

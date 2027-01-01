@@ -10,6 +10,7 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import Database from 'better-sqlite3';
+import { ListenerScheduleStore } from './feedback/listenerScheduleStore.js';
 import { ListenerStore, listenerSchema } from './feedback/listenerStore.js';
 
 import { DBError, RevisionConflictError } from './errors.js';
@@ -1602,6 +1603,10 @@ export function titlesMatch(titleA: string, titleB: string): boolean {
  */
 export class CuratorDb {
   private readonly db: Database.Database;
+
+  listenerSchedules(server: string) {
+    return new ListenerScheduleStore(this.db, server);
+  }
 
   listener(server: string, absUser: string): ListenerStore {
     return new ListenerStore(this.db, server, absUser);

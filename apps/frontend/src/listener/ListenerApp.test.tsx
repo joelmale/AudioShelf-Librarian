@@ -979,3 +979,74 @@ it('allows confirming a sync with only missing books and no matched changes', as
   expect(mock.mock.calls[2][0]).toBe('/api/listener/sync');
   expect(element.textContent).toContain('Missing books can contribute');
 });
+
+const manual = { ...shelf, recommendations: [], schedule: {
+  state: 'off', available: true, hours: null, nextRunAt: null, lastAttemptAt: null,
+} };
+
+it('requires explicit enrollment and immediately clears the password, then supports revocation', async () => {
+  const active = { ...manual, schedule: {
+    state: 'enabled', hours: 6, available: true, nextRunAt: 9000000, lastAttemptAt: null,
+  } };
+  const fetchMock = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json(manual))
+    .mockResolvedValueOnce(new Response(null, { status: 422 }))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(active))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  const element = await render();
+  const toggle = () => act(async () => element.querySelector<HTMLButtonElement>('.ls-schedule > button')!.click());
+  expect(element.textContent).toContain('Scheduled sync · Off');
+  await toggle();
+  expect(element.textContent).toContain('even after signing out');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const form = element.querySelector<HTMLFormElement>('.ls-schedule form')!;
+  const field = form.querySelector<HTMLInputElement>('input[type=password]')!;
+  field.value = 'incorrect';
+  await act(async () => form.requestSubmit());
+  expect(field.value).toBe('');
+  expect(element.textContent).toContain('Check your Audiobookshelf password');
+  field.value = 'fixture';
+  form.querySelector('select')!.value = '6';
+  await act(async () => form.requestSubmit());
+  expect(element.textContent).toContain('Every 6 hours');
+  expect(element.textContent).toContain('Next sync');
+  expect(element.textContent).not.toContain('fixture');
+  await toggle();
+  await act(async () => element.querySelector<HTMLButtonElement>('.ls-schedule .ls-panel button')!.click());
+  expect(element.textContent).toContain('Scheduled sync · Off');
+  expect(fetchMock.mock.calls.at(-1)?.[0]).toBe('/api/listener/schedule');
+  const changes = fetchMock.mock.calls.filter(([url]) => url === '/api/listener/schedule');
+  expect(changes.every(([, init]) => new Headers(init?.headers).get('x-listener-binding') === 'first')).toBe(true);
+  expect(changes.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    { enabled: true, hours: 24, password: 'incorrect' },
+    { enabled: true, hours: 6, password: 'fixture' },
+    { enabled: false },
+  ]);
+});
+
+it.each([
+  ['retry', 'Sync failed'],
+  ['reconnect', 'Background access ended'],
+  ['review', 'Progress would be removed'],
+])('surfaces scheduled import state %s even with the controls collapsed', async (state, text) => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({
+    ...manual, schedule: { ...manual.schedule, state, hours: 24 },
+  }));
+  const element = await render();
+  expect(element.querySelector('.ls-schedule [role=status]')?.textContent).toContain(text);
+  expect(element.querySelector('.ls-schedule form')).toBeNull();
+});
+
+it.each([
+  [false, 123, 'administrator'],
+  [true, null, 'confirm your first import'],
+])('does not solicit credentials until setup and initial import are complete', async (available, syncedAt, text) => {
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json({
+    ...manual, syncedAt, schedule: { ...manual.schedule, available },
+  }));
+  const element = await render();
+  await act(async () => element.querySelector<HTMLButtonElement>('.ls-schedule > button')!.click());
+  expect(element.textContent).toContain(text as string);
+  expect(element.querySelector('input[type=password]')).toBeNull();
+});

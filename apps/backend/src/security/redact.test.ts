@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SettingsStore } from "../config/settings.js";
 import { REDACTED, currentSecrets, redactSecrets, resetSecretCache } from "./redact.js";
 
-const ENVIRONMENT_KEYS = ["ABS_TOKEN", "QBIT_PASS", "ANTHROPIC_API_KEY", "HTTP_PROXY", "HTTPS_PROXY"] as const;
+const ENVIRONMENT_KEYS = ["ABS_LISTENER_SYNC_KEY", "ABS_TOKEN", "QBIT_PASS", "ANTHROPIC_API_KEY", "HTTP_PROXY", "HTTPS_PROXY"] as const;
 const originalEnvironment = Object.fromEntries(
   ENVIRONMENT_KEYS.map((key) => [key, process.env[key]]),
 ) as Record<(typeof ENVIRONMENT_KEYS)[number], string | undefined>;
@@ -116,4 +116,11 @@ describe("currentSecrets", () => {
 
     expect(currentSecrets(store)).toContain("second-token-value");
   });
+});
+
+it("includes the optional background sync key in redaction without adding it to settings", () => {
+  process.env.ABS_LISTENER_SYNC_KEY = "fixture-key-longenough";
+  const store = createStore();
+  expect(redactSecrets("line fixture-key-longenough", currentSecrets(store))).toBe("line " + REDACTED);
+  expect(JSON.stringify(store.getSettings())).not.toContain("fixture-key-longenough");
 });

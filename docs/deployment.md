@@ -12,6 +12,7 @@ When configuring the container in your `docker-compose.yml` or Dockhand stack, u
 
 | Variable | Requirement | Default | Description |
 |----------|-------------|---------|-------------|
+| `ABS_LISTENER_SYNC_KEY` | Optional | Unset | Separate 32-byte base64 secret for [opt-in scheduled history imports](abs-listener-profiles.md#operator-setup-and-recovery). Keep it out of database backups. |
 | `PORT` | Optional | `3050` | The port the Node.js backend listens on. |
 
 > [!NOTE]

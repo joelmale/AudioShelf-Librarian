@@ -1,6 +1,6 @@
 # AudioShelf Librarian recommendation engine
 
-## Progress and handoff — 2026-12-31
+## Progress and handoff — 2027-01-01
 
 **The listener portal, personal library picks and Scout are live on Dockhand.** Two real Audiobookshelf (ABS) accounts passed the local import preview and progress checks. The [release checklist](#first-release-test) records what still needs verification on the deployed portal. We still need human judgments to decide whether personalization improves the results.
 
@@ -11,8 +11,9 @@
 | 2. Feedback on library picks | Deployed | [Listener feedback](https://github.com/joelmale/AudioShelf-Librarian/commit/cdf06d13efae4194feb8d56be6d532b69622c5cb) ties votes on For you picks to the displayed rank and score. Explicit votes outweigh playback. Bookmarks are independent. |
 | 2. Personalized external discovery | Deployed for keyword search | [Listener Scout](abs-listener-profiles.md#listener-scout) reranks Apple Books matches locally. Listeners can hide and restore titles. Scout filters out titles once they appear in the listener’s library. See the vote handoff below. |
 | 2. Scout votes on imported titles | Deployed | [Vote handoff](abs-listener-profiles.md#when-a-scout-title-joins-your-library) applies to unique visible matches. Two-account verification on a live server is pending. |
-| 3. Natural-language requests and audiobook ranking | Describe, narrator preferences, series picks and edition filters on main | Local English interpretation supports mood and topic preferences, genre hints from references, required authors, runtime, listed-genre exclusions and three refinements. [Narrators and series](abs-listener-profiles.md#narrators-and-series) use the visible library. [Language and abridgement filters](abs-listener-profiles.md#language-and-abridgement) use ABS metadata and explicit edition labels. The local [Scout metadata branch](abs-listener-profiles.md#scout-narrator-and-series-credits) checks Apple Books editions for narrator and series evidence. |
-| Private Desk conversations and scheduled sync | Planned | Keep scheduled imports opt-in. Validate account isolation before enabling background sync or tuning ranking weights. |
+| 3. Natural-language requests and audiobook ranking | Describe, narrator preferences, series picks and edition filters on main | Local English interpretation supports mood and topic preferences, genre hints from references, required authors, runtime, listed-genre exclusions and three refinements. [Narrators and series](abs-listener-profiles.md#narrators-and-series) use the visible library. [Language and abridgement filters](abs-listener-profiles.md#language-and-abridgement) use ABS metadata and explicit edition labels. [Scout on main](abs-listener-profiles.md#scout-narrator-and-series-credits) checks Apple Books editions for narrator and series evidence. |
+| Scheduled history sync | Local feature branch | [Opt-in sync](abs-listener-profiles.md#scheduled-listening-history-sync) needs a separate key and staging verification. |
+| Private Desk conversations | Planned | Verify account isolation before sharing any conversation context. |
 
 **Next priority** — Complete the remaining [two-account checks](#first-release-test) after rollout. The offline evaluation framework is ready. [The query template](../scripts/fixtures/retrieval-acceptance-queries.v1.json) now maps all ten Phase 4 cases, `npm run eval:ranking:synthetic` reproduces a deterministic offline 7-config comparison, and [the human worksheet](ranking-human-evaluation-worksheet.md) awaits real-library judgments. Keep private data out of Git.
 
@@ -33,7 +34,7 @@ npm run acceptance:retrieval -- --snapshot path/to/library-snapshot.db --queries
 
 Keep the Curator module responsible for recommendation quality. Let the existing Librarian acquisition workflow handle what happens after a user selects a title.
 
-**First milestone** — Prove that two real ABS accounts can use the same book with independent progress, votes, histories and recommendations. The deployed version identifies a server by its canonical ABS URL and stores session credentials in memory. See [setup and rollout checks](abs-listener-profiles.md).
+**First milestone** — Prove that two real ABS accounts can use the same book with independent progress, votes, histories and recommendations. AudioShelf identifies a server by its canonical ABS URL. Browser sessions stay in memory. Scheduled imports use a separate encrypted credential. See [setup and rollout checks](abs-listener-profiles.md).
 
 ## Revised priority — ABS-linked listener profiles
 
@@ -73,6 +74,7 @@ The local check also verified opposite votes and a one-account bookmark after re
 - [ ] **Scout credits** — Compare the displayed credits with a single-narrator and a full-cast Apple edition. Check narrator exclusions on one listener only. Ask for the next volume with and without a visible finished predecessor.
 - [ ] **Language and abridgement** — After a catalog sync, compare a known translation, an unabridged edition and a title with missing metadata against ABS. Save different filters on A and B. Verify only confirmed matches qualify for each selected field. Check that a temporary Scout search leaves both profiles unchanged.
 - [ ] **Access changes** — Check a restricted library item stays out of the other account’s shelf and profile. Confirm the server rejects direct attempts to use another account’s history, saved choices or list IDs. Revoke access and try a stale action. Switch accounts in one browser and check the previous shelf clears. Confirm a disabled account loses access.
+- [ ] **Scheduled history** — Enable one account only. Sign out, restart and check the next import. Confirm that outages preserve the last snapshot and disabling an ABS account ends its schedule. Then enroll the second account, turn off its schedule during a run and verify no late write.
 - [ ] **Operator boundary** — Check that ordinary listeners cannot access management, event sockets or MCP. Verify authenticated operator access in a separately configured administrator session.
 
 When Desk ships, check that thread IDs, private titles and model context stay isolated by account. When scheduled sync ships, verify that disabling the account stops it.
@@ -107,7 +109,7 @@ These observations describe the shared operator flows at `6ffd4ec`. The deployed
 
 **Deployed** — The portal shows the connected listener, last successful sync, visible progress matched and missing, and the sources of eligible positives. Each book counts once toward the five-book threshold. Listeners can set favorite authors, genres and exclusions while history is sparse.
 
-**Remaining** — Complete the ten-query evaluation using a consistent private snapshot, matching book IDs, embedding model and query vectors. Verify the import preview on rollout. After the two-account checks, add opt-in scheduled refresh with visible failures and revocation.
+**Remaining** — Complete the ten-query evaluation using a consistent private snapshot, matching book IDs, embedding model and query vectors. Verify the import preview on rollout. Check scheduled refresh, failures and revocation with two staging accounts.
 
 **Done when** a test listener with five eligible positive books gets a profile, a listener with insufficient history gets a clear explanation, and repeating a sync cannot duplicate feedback or leak history across listeners.
 

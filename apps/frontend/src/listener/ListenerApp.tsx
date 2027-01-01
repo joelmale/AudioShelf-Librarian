@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Bookmark, Headphones, RefreshCw, SlidersHorizontal, ThumbsDown, ThumbsUp } from 'lucide-react';
 import { ChipInput, appendChipTerm, appendChipTerms } from './ChipInput.js';
+import { HistorySchedule, type SyncSchedule } from './HistorySchedule.js';
 import { HistoryPreview, type HistoryReview } from './HistoryPreview.js';
 import './listener.css';
 
@@ -15,6 +16,7 @@ type Book = Edition & {
   saved: boolean; fromScout: boolean; verdict: 'accepted' | 'rejected' | null; finished: boolean; progress: number;
 };
 type Shelf = {
+  schedule?: SyncSchedule;
   binding: string; username: string; preferences: Preferences; syncedAt: number | null;
   sync: { matched: number; unmatched: number };
   taste: {
@@ -688,6 +690,21 @@ export default function ListenerApp({ onOperatorLogin }: { onOperatorLogin?: () 
     try {
       let res = await post(action, body, binding);
       if (seq !== generation.current) return;
+      if (action === 'schedule') {
+        if (res.status === 422) { setError('Check your Audiobookshelf password and try again.'); return; }
+        if (res.ok && 'enabled' in body && body.enabled === false) {
+          // Revocation also works while ABS is down. Do not depend on a
+          // second upstream request to acknowledge it.
+          setShelf(old => old?.schedule && old.binding === binding ? { ...old, schedule: {
+            available: old.schedule.available, state: 'off', hours: null, nextRunAt: null, lastAttemptAt: null,
+          } } : old);
+          return;
+        }
+        if (res.ok || res.status === 409) {
+          res = await post('refresh', {}, binding);
+          if (seq !== generation.current) return;
+        }
+      }
       if (action === 'logout' && (res.ok || res.status === 401)) {
         channel.current?.postMessage('clear'); clear(); return;
       }
@@ -821,6 +838,8 @@ export default function ListenerApp({ onOperatorLogin }: { onOperatorLogin?: () 
           <small>{shelf.books.length} books · {shelf.taste.finished} finished · {shelf.syncedAt === null
             ? 'History not imported' : 'Synced ' + new Date(shelf.syncedAt).toLocaleString()}</small>
           <ProfileDetails shelf={shelf} />
+          {shelf.schedule && <HistorySchedule key={shelf.schedule.state} schedule={shelf.schedule}
+            imported={shelf.syncedAt !== null} save={body => send('schedule', body, shelf.binding)} />}
         </div>
         <div className="ls-tools">
           <button onClick={() => send('sync/preview', {}, shelf.binding)}><RefreshCw />

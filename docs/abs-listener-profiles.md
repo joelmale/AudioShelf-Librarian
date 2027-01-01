@@ -16,7 +16,7 @@ This branch implements the first part of the listener milestone. The listener po
 
 ## What stays private
 
-Listener endpoints live under `/api/listener`. The server sends credentials only to the configured upstream and stores no passwords. The browser receives an opaque Secure, HttpOnly, SameSite=Strict cookie. ABS tokens live in server memory for the session. Sessions expire after 12 hours or a backend restart. Run one backend process. Sign-out revokes local access immediately and attempts ABS logout.
+Listener endpoints live under `/api/listener`. The server sends credentials only to the configured upstream and stores no passwords. The browser receives an opaque Secure, HttpOnly, SameSite=Strict cookie. Browser-session ABS tokens live in server memory. [Scheduled sync](#scheduled-listening-history-sync) uses its own encrypted authorization. Sessions expire after 12 hours or a backend restart. Run one backend process. Sign-out revokes local access immediately and attempts ABS logout.
 
 SQLite keeps separate profile, progress, session and choice records keyed by the verified ABS user ID and canonical server URL. A rename keeps the same identity. Legacy activity has no verifiable owner and remains outside these profiles. The listener portal never reads shared chat, acquisition, candidate intent or recommendation history. It intersects the active catalog with the current user's [ABS-visible items](https://audiobookshelf.org/docs/documentation/server-management/user-management/) before scoring. An empty result stays empty.
 
@@ -29,6 +29,25 @@ Sign-in and reload verify access and open the last saved shelf. They do not impo
 - Review matched books, finished books, new sessions, progress changes and removals. Examples show up to five changed titles and five removals. A missing catalog match contributes only to the missing count. Restricted titles stay hidden.
 - **Cancel** returns to a freshly authorized shelf without changing history. **Import history** replaces the progress snapshot, including clearing records no longer accessible, and adds new sessions from the latest 500. **Clear saved progress** warns when all visible saved progress would be removed. **Confirm sync** refreshes coverage even when no matched progress changes. This never writes back to ABS or changes votes or bookmarks.
 - A review belongs to one login and expires after five minutes. Confirming fetches the data again. Changed history, a changed accessible catalog or a replaced review requires another decision. If the request fails, reopen the shelf to check the last successful sync.
+
+## Scheduled listening history sync
+
+**Off by default.** After confirming a manual import, open **Scheduled sync** on your shelf. Select every six hours, daily or weekly, enter your ABS password and choose **Enable scheduled sync**. The first run is due one interval later. Closing the browser or signing out leaves this separate schedule active. To stop or change it, use **Turn off scheduled sync**. Turning it off keeps imported history. To change frequency, enable a new schedule.
+
+The shelf shows the next run, last successful sync and any problem on the next shelf load. Expand the controls for the last scheduled attempt. A successful manual import resets the next run. The single backend checks for due work at startup and once a minute, processes listeners serially and runs at most one catch-up import per overdue listener.
+
+- **Retry pending** means a temporary upstream failure. The saved snapshot stays in place. The next attempt is due in one hour.
+- **Paused for review** means an import would clear saved progress, including a book no longer visible to the listener. Review the manual sync and confirm it to resume. Cancel leaves the schedule paused.
+- **Disconnected** means background access ended. An invalid, revoked, disabled, locked or mismatched account cannot import. The server discards the stored credential. After restoring access, turn off the old schedule and enable it again.
+- **Server key unavailable** pauses the worker. A signed-in listener can still turn off the schedule. If ABS is offline, revocation removes local access first and attempts upstream logout. The server keeps no credential for a later logout attempt.
+
+### Operator setup and recovery
+
+Use one backend process with listener mode enabled. Set `ABS_LISTENER_SYNC_KEY` to 32 random bytes encoded as standard base64, for example from `openssl rand -base64 32`. Store it in your deployment secret manager separately from the SQLite database and its backups. Keep it stable across normal restarts. An absent or malformed key leaves manual imports available. Supplying a key alone never enrolls a listener.
+
+Each schedule uses a separate [ABS login and refresh session](https://github.com/advplyr/audiobookshelf/blob/v3.0.1/server/Auth.js). SQLite stores a rotating refresh token encrypted with AES-256-GCM and bound to the server URL, user ID and enrollment. Each run checks the account and current library visibility before importing. It uses the same progress mapping and recent-session deduplication as manual review. Background sync does not issue recommendation lists, write progress back to ABS, or use the operator token.
+
+After restoring an older database, leave the key unset while reviewing recovery. A backup can contain an enrollment that has since been revoked. To require fresh consent for every restored schedule, supply a new random key. Old credentials will fail to decrypt and require reconnection. Revoke any leftover ABS sessions in ABS. Avoid running a staging copy with both production data and the production sync key.
 
 ## Narrators and series
 
@@ -118,4 +137,4 @@ On the next shelf refresh after the catalog import, Library shows **Liked in Sco
 - Use separate accounts to test the same title at different list positions. Verify a missing display acknowledgment does not lose the alternatives to a vote, and cross-account IDs cannot attach a vote.
 - Check that a missing upstream progress array preserves the previous snapshot. Confirm the operator can continue catalog sync.
 - Run the same Scout search on two accounts. Hide a title on one, repeat the search on both, then restore it from My Scout votes. Check the account with a favorite author gets a matching reason when that author appears.
-- Pending work includes live validation, scheduled offline sync with separate consent, per-listener Desk conversations and long-term ranking evaluation. It reads the latest session page and uses the verified progress snapshot for taste. It requests visible library IDs on each shelf action. Measure latency on larger libraries before introducing any permission cache.
+- Pending work includes live validation of scheduled imports, per-listener Desk conversations and long-term ranking evaluation. It reads the latest session page and uses the verified progress snapshot for taste. It requests visible library IDs on each shelf action. Measure latency on larger libraries before introducing any permission cache.

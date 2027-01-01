@@ -14,6 +14,7 @@ import {
 } from '../../../security/listenerSessions.js';
 import { changeSchema } from '../core/feedback/listenerStore.js';
 import { buildGenreAliasLookup } from '../core/feedback/genreMatching.js';
+import type { ListenerScheduler } from '../core/feedback/listenerScheduler.js';
 import { planListenerImport } from '../core/feedback/listenerImport.js';
 import { listenerShelf } from '../core/feedback/listenerShelf.js';
 import { rankScout, resolveScoutVotes, scoutSearch, scoutVote } from '../core/feedback/listenerScout.js';
@@ -33,6 +34,11 @@ const options = { secure: true, httpOnly: true, sameSite: 'strict' as const, pat
 const key = (req: Request) => readListenerCookie(req.headers.cookie);
 const empty = z.object({}).strict();
 const confirmImport = z.object({ previewId: z.string().uuid() }).strict();
+const scheduleInput = z.discriminatedUnion('enabled', [
+  z.object({ enabled: z.literal(false) }).strict(),
+  z.object({ enabled: z.literal(true), password: credentials.shape.password,
+    hours: z.union([z.literal(6), z.literal(24), z.literal(168)]) }).strict(),
+]);
 const shownSchema = z.object({ slateId: z.string().uuid() }).strict();
 
 export function listenerRouter(
@@ -40,6 +46,7 @@ export function listenerRouter(
   request: typeof fetch = fetch,
   sharedSessions?: ListenerSessions,
   chartOptions?: { fetchCharts?: ChartFeedFetcher; chartsTtlMs?: number },
+  scheduler?: ListenerScheduler,
 ) {
   const { db, config } = services;
   const server = normalizeAbsListenerServer(config.absUrl);
@@ -85,6 +92,37 @@ export function listenerRouter(
     if (binding) sessions.check(id, binding);
     await sessions.logout(id);
     res.clearCookie(LISTENER_COOKIE, options).sendStatus(204);
+  });
+
+  router.post('/schedule', rateLimit({
+    windowMs: 60_000, limit: 6, skip: req => req.body?.enabled === false,
+  }), async (req, res) => {
+    const input = scheduleInput.safeParse(req.body);
+    if (!input.success) { res.sendStatus(400); return; }
+    const id = key(req);
+    const binding = req.get('x-listener-binding') ?? '';
+    // A valid, bound local session can surrender its own grant even when
+    // ABS cannot be reached. Enabling still needs live identity checks.
+    const local = sessions.check(id, binding);
+    if (local.isRoot) throw new RootOperatorSessionError();
+    if (!scheduler) { res.sendStatus(409); return; }
+    if (!input.data.enabled) {
+      await scheduler.disable(local.userId);
+    } else {
+      const { id: user, username } = await sessions.verify(id, binding);
+      const { password, hours } = input.data;
+      let enabled;
+      try {
+        enabled = await scheduler.enable(user, username, password, hours, () => sessions.check(id, binding));
+      } catch (error) {
+        sessions.check(id, binding);
+        if (error instanceof SignInRequired) { res.sendStatus(422); return; }
+        throw error;
+      }
+      if (!enabled) { res.sendStatus(409); return; }
+    }
+    sessions.check(id, binding);
+    res.sendStatus(204);
   });
 
   type SearchContext = {
@@ -239,7 +277,7 @@ export function listenerRouter(
     const now = Date.now();
     const { recommendations, ...shelf } = listenerShelf(db, state, books, config.embeddingModel, now);
     const slateId = store.recordSlate(recommendations, now);
-    res.json({ username, binding: current, sync: state.sync, ...shelf, slateId,
+    res.json({ username, binding: current, sync: state.sync, schedule: scheduler?.status(user), ...shelf, slateId,
       recommendations: recommendations.map(({ id, reason }) => ({ id, reason })) });
   });
   router.use((_req, res) => { res.sendStatus(404); });

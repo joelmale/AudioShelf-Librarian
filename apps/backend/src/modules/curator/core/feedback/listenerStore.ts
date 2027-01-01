@@ -1,3 +1,4 @@
+import { scheduleSchema } from './listenerScheduleStore.js';
 import { ScoutStore, scoutSchema } from './scoutStore.js';
 import { languageFilter } from '../edition.js';
 import { randomUUID } from 'node:crypto';
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS listener_picks (
 );
 CREATE INDEX IF NOT EXISTS listener_picks_pending
   ON listener_picks(listener, created_at) WHERE shown_at IS NULL;
+${scheduleSchema}
 ${scoutSchema}
 `;
 
@@ -86,6 +88,18 @@ export class ListenerStore {
 
   get scout() { return new ScoutStore(this.db, this.id); }
 
+  get syncedAt() {
+    return (this.db.prepare('SELECT synced_at FROM listener_profiles WHERE id=?')
+      .get(this.id) as { synced_at: number | null }).synced_at;
+  }
+
+  wouldClearProgress(progress: ListeningProgress[]) {
+    const ids = new Set(progress.map(row => row.bookId));
+    const stored = this.db.prepare('SELECT book FROM listener_progress WHERE listener=?')
+      .all(this.id) as { book: string }[];
+    return stored.some(row => !ids.has(row.book));
+  }
+
   newSessions(sessions: ListeningSession[]) {
     const stored = this.db.prepare('SELECT 1 FROM listener_sessions WHERE listener=? AND session=?');
     const seen = new Set<string>();
@@ -107,6 +121,9 @@ export class ListenerStore {
       const insert = this.db.prepare('INSERT INTO listener_sessions VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING');
       for (const row of sessions) insert.run(this.id, row.id, row.bookId, row.startedAt, row.duration);
       this.db.prepare('UPDATE listener_profiles SET synced_at=? WHERE id=?').run(now, this.id);
+      // Manual confirmation resumes review pauses and postpones the next run.
+      this.db.prepare(`UPDATE listener_schedules SET state='enabled',next_run=?+hours*3600000
+        WHERE listener=? AND credential IS NOT NULL`).run(now, this.id);
     })();
   }
 

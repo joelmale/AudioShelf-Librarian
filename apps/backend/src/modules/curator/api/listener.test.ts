@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { AddressInfo } from 'node:net';
 import { CuratorDb } from '../core/db.js';
 import type { ApiServices } from './services.js';
+import { ListenerScheduler } from '../core/feedback/listenerScheduler.js';
 import { listenerRouter } from './listener.js';
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -14,7 +15,7 @@ afterEach(async () => {
   vi.resetModules();
 });
 
-async function setup() {
+async function setup(scheduleKey: Buffer | null = null) {
   const db = new CuratorDb(':memory:');
   const ids = ['one', 'two', 'three', 'four', 'five', 'garden', 'moon', 'restricted'];
   for (const [i, id] of ids.entries()) {
@@ -47,7 +48,7 @@ async function setup() {
     if (path === '/login') {
       const { username, password } = JSON.parse(String(init?.body));
       if (password !== 'fixture') return new Response(null, { status: 401 });
-      return tokens(username);
+      return tokens(username === 'Alice' ? 'a' : username === 'Bob' ? 'b' : username);
     }
     if (path === '/auth/refresh') return tokens(flags.rotateTo, '2');
     if (path === '/logout') return Response.json({});
@@ -86,9 +87,11 @@ async function setup() {
     handler: async () => [] as import('../../librarian/services/bestsellers.js').SourceFetchResult[],
   };
 
+  const clock = { now: Date.now() };
+  const scheduler = new ListenerScheduler(db, 'https://abs.test', scheduleKey, upstream, () => clock.now);
   app.use('/api/listener', listenerRouter({
     db, config: { absUrl: 'https://abs.test', embeddingModel: 'test' } as ApiServices['config'],
-  }, upstream, undefined, { fetchCharts: () => charts.handler(), chartsTtlMs: 0 }));
+  }, upstream, undefined, { fetchCharts: () => charts.handler(), chartsTtlMs: 0 }, scheduler));
   const server = app.listen(0, '127.0.0.1');
   await new Promise<void>(resolve => server.once('listening', resolve));
   cleanups.push(async () => {
@@ -121,7 +124,7 @@ async function setup() {
     const shelf = importHistory ? await sync(key, initial.binding) : initial;
     return { key, shelf, sync: () => sync(key, shelf.binding), change: (body: object) => post('change', key, body, shelf.binding) };
   };
-  return { post, login, db, flags, upstream, base, catalog, charts };
+  return { post, login, db, flags, upstream, base, catalog, charts, scheduler, clock };
 }
 
 const item = (collectionId: number, collectionName: string, artistName: string, primaryGenreName = 'Mystery') => ({
@@ -1074,4 +1077,86 @@ it('recommends a verified external successor only after an unambiguous visible f
   catalog.results.pop();
   flags.revokeFirst = true;
   expect(await search(a)).toEqual([]);
+});
+
+it('requires a confirmed import, explicit consent and reauthentication for a private schedule', async () => {
+  const { login, post, scheduler, clock, db } = await setup(Buffer.alloc(32, 1));
+  const a = await login('a', false);
+  const b = await login('b');
+  const set = (body: object, binding = a.shelf.binding) => post('schedule', a.key, body, binding);
+  const enroll = { enabled: true, hours: 24, password: 'fixture' };
+  expect(a.shelf.schedule).toMatchObject({ available: true, state: 'off' });
+  expect((await set(enroll)).status).toBe(409);
+  await a.sync();
+  expect((await set({ ...enroll, user: 'b' })).status).toBe(400);
+  expect((await set({ ...enroll, hours: 0 })).status).toBe(400);
+  expect((await set(enroll, b.shelf.binding)).status).toBe(401);
+  expect((await set({ ...enroll, password: 'wrong' })).status).toBe(422);
+  expect(scheduler.status('a').state).toBe('off');
+  expect((await set(enroll)).status).toBe(204);
+  const shelf = await (await post('open', a.key)).json();
+  expect(shelf.schedule).toEqual({ available: true, hours: 24, state: 'enabled',
+    lastAttemptAt: null, nextRunAt: clock.now + 86400000 });
+  expect(JSON.stringify(shelf)).not.toMatch(/password|credential|fixture|access-|refresh-|revision/);
+  expect(scheduler.status('b').state).toBe('off');
+  expect(db.listenerSchedules('https://elsewhere.test').get('a')).toBeUndefined();
+  expect((await post('schedule', b.key, { enabled: false }, b.shelf.binding)).status).toBe(204);
+  expect(scheduler.status('a').state).toBe('enabled');
+  expect((await set({ enabled: false })).status).toBe(204);
+  expect(scheduler.status('a').state).toBe('off');
+  expect((await (await post('open', a.key)).json()).taste.finished).toBe(5);
+});
+
+it('keeps background refresh independent of logout and rechecks permissions before a scheduled import', async () => {
+  const { login, post, scheduler, clock, flags, db } = await setup(Buffer.alloc(32, 2));
+  const a = await login('a');
+  const b = await login('b');
+  const body = { enabled: true, hours: 6, password: 'fixture' };
+  expect((await post('schedule', a.key, body, a.shelf.binding)).status).toBe(204);
+  expect((await post('logout', a.key, {}, a.shelf.binding)).status).toBe(204);
+  flags.sixth = flags.extra = true;
+  const ids = new Set(['one', 'two', 'three', 'four', 'five', 'garden', 'restricted', 'unmirrored']);
+  const store = db.listener('https://abs.test', 'a');
+  clock.now += 6 * 3600000;
+  await scheduler.runDue();
+  expect(store.read(ids).sync).toEqual({ matched: 6, unmatched: 1 });
+  expect(store.read(ids).progress.some(row => row.bookId === 'restricted')).toBe(false);
+  expect(db.listener('https://abs.test', 'b').syncedAt).toBe(b.shelf.syncedAt);
+  expect(scheduler.status('a')).toMatchObject({ state: 'enabled', lastAttemptAt: clock.now });
+  const synced = store.syncedAt;
+  flags.onHistory = () => { flags.revokeFirst = true; };
+  clock.now += 6 * 3600000;
+  await scheduler.runDue();
+  expect(scheduler.status('a')).toMatchObject({ state: 'review', nextRunAt: null });
+  expect(store.syncedAt).toBe(synced);
+  const reopened = await login('a', false);
+  expect(reopened.shelf.books.some((book: { id: string }) => book.id === 'one')).toBe(false);
+  expect(reopened.shelf.schedule.state).toBe('review');
+  expect((await reopened.sync()).schedule.state).toBe('enabled');
+  expect(store.read(ids).progress.some(row => row.bookId === 'one')).toBe(false);
+});
+
+it('keeps manual sync available when the server has no schedule key', async () => {
+  const { login, post } = await setup();
+  const a = await login('a');
+  expect(a.shelf.schedule.available).toBe(false);
+  const result = await post('schedule', a.key, { enabled: true, hours: 6, password: 'fixture' }, a.shelf.binding);
+  expect(result.status).toBe(409);
+  expect((await a.sync()).taste.finished).toBe(5);
+});
+
+it('allows bound local revocation during an ABS outage, including when upstream logout fails', async () => {
+  const { login, post, upstream, scheduler, clock } = await setup(Buffer.alloc(32, 3));
+  const a = await login('a');
+  const send = (body: object, binding = a.shelf.binding) => post('schedule', a.key, body, binding);
+  expect((await send({ enabled: true, hours: 6, password: 'fixture' })).status).toBe(204);
+  upstream.mockClear();
+  upstream.mockImplementation(async () => { throw new Error('offline'); });
+  expect((await send({ enabled: false }, 'other-tab')).status).toBe(401);
+  expect(scheduler.status('a').state).toBe('enabled');
+  expect((await send({ enabled: false })).status).toBe(204);
+  expect(scheduler.status('a').state).toBe('off');
+  clock.now += 86400000;
+  await scheduler.runDue();
+  expect(upstream.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/logout']);
 });

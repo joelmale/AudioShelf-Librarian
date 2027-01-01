@@ -15,6 +15,7 @@ services:
       PORT: "3050"
       DB_PATH: /app/data/curator.db
       ABS_LISTENER_ENABLED: ${ABS_LISTENER_ENABLED:-false}
+      ABS_LISTENER_SYNC_KEY: ${ABS_LISTENER_SYNC_KEY:-}
       AUTH_ENABLED: ${AUTH_ENABLED:-false}
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}

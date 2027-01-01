@@ -8,6 +8,8 @@ import { createLibrarianRouter } from "./modules/librarian/index.js";
 import { createSystemRouter } from "./modules/system/index.js";
 import { createCuratorRouter, createCuratorServices } from "./modules/curator/index.js";
 import { createMcpRouter, type McpRouterHandle } from "./modules/curator/mcp/server.js";
+import { ListenerScheduler } from "./modules/curator/core/feedback/listenerScheduler.js";
+import { listenerSyncKey } from "./security/listenerOffline.js";
 import { listenerRouter } from "./modules/curator/api/listener.js";
 import {
   listenerEnabled,
@@ -138,6 +140,7 @@ async function main() {
   
   // Built once: the bundle owns a SQLite connection and a running encode worker,
   // so the MCP mount below shares it rather than constructing a second one.
+  const shutdownHooks: Array<() => Promise<void>> = [];
   const curatorServices = createCuratorServices();
   if (listenerEnabled) {
     const listenerSessions = new ListenerSessions(
@@ -149,10 +152,16 @@ async function main() {
       const key = readListenerCookie(cookieHeader);
       return key ? listenerSessions.verifyRoot(key, opts) : Promise.resolve(null);
     });
-    personal.use(listenerRouter(curatorServices, fetch, listenerSessions));
+    const syncKey = listenerSyncKey(process.env.ABS_LISTENER_SYNC_KEY);
+    if (process.env.ABS_LISTENER_SYNC_KEY && !syncKey) {
+      console.warn("Invalid listener sync key. Scheduled listening history imports are paused.");
+    }
+    const scheduler = new ListenerScheduler(curatorServices.db, curatorServices.config.absUrl, syncKey);
+    personal.use(listenerRouter(curatorServices, fetch, listenerSessions, undefined, scheduler));
+    scheduler.start();
+    shutdownHooks.push(() => scheduler.stop());
   }
 
-  const shutdownHooks: Array<() => Promise<void>> = [];
   api.use("/librarian", createLibrarianRouter(config, ws, {
     curatorDb: curatorServices.db,
     onShutdown: (hook) => shutdownHooks.push(hook),

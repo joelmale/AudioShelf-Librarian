@@ -59,7 +59,7 @@ export function currentSecrets(store: SettingsStore = SettingsStore.getInstance(
   if (cachedSecrets) return cachedSecrets;
 
   const settings = store.getSettings();
-  cachedSecrets = SECRET_KEYS.map((key) => settings[key]).filter(
+  cachedSecrets = [...SECRET_KEYS.map((key) => settings[key]), process.env.ABS_LISTENER_SYNC_KEY].filter(
     (value): value is string => typeof value === "string" && value.trim().length >= MIN_REDACTABLE_LENGTH,
   );
 
