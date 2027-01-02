@@ -45,7 +45,7 @@ function limit(plan: ScoutIntent, hours: number, strict: boolean) {
 
 // Replay only the explicitly submitted turns. A fresh request has no implicit
 // history, and these preferences never become part of the listener profile.
-export function interpretScout(turns: readonly ScoutTurn[]): ScoutIntent | Clarification {
+export function interpretScout(turns: readonly ScoutTurn[], scope: 'catalog' | 'library' = 'catalog'): ScoutIntent | Clarification {
   const plan: ScoutIntent = { topic: '', excluded: [], strict: false, coastal: false };
   for (const turn of turns) {
     let text = turn.query.replace(/\s+/g, ' ').trim();
@@ -157,7 +157,7 @@ export function interpretScout(turns: readonly ScoutTurn[]): ScoutIntent | Clari
     }
     if (terms.length) plan.topic = terms.join(' ');
   }
-  if (!plan.topic && !plan.nextSeries && !plan.author && !plan.reference && !plan.mood && !plan.coastal) {
+  if (scope === 'catalog' && !plan.topic && !plan.nextSeries && !plan.author && !plan.reference && !plan.mood && !plan.coastal) {
     return { clarification: 'What kind of audiobook would you like? Add a topic, author or style reference.' };
   }
   return plan;

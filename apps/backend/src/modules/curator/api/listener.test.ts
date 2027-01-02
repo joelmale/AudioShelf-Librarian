@@ -1160,3 +1160,112 @@ it('allows bound local revocation during an ABS outage, including when upstream 
   await scheduler.runDue();
   expect(upstream.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/logout']);
 });
+
+it('keeps Desk titles, turns, context and deletion private across logins and ignores forged identity or history', async () => {
+  const { login, post, upstream, db } = await setup();
+  const a = await login('a', false);
+  const b = await login('b', false);
+  const desk = (user: typeof a, body: object) => post('desk', user.key, body, user.shelf.binding);
+  upstream.mockClear();
+  const response = await desk(b, { action: 'send', message: 'Find restricted' });
+  expect(response.headers.get('cache-control')).toContain('no-store');
+  const { threads, thread } = await response.json();
+  expect(threads).toEqual([{ id: thread.id, title: 'Find restricted', version: 1 }]);
+  expect(thread.turns[0].picks).toMatchObject([{ id: 'restricted', title: 'restricted' }]);
+  const ref = { id: thread.id, version: 1 };
+  expect(await (await desk(a, { action: 'list' })).json()).toEqual({ threads: [], thread: null });
+  for (const body of [{ action: 'open', id: ref.id }, { action: 'send', message: 'more', thread: ref },
+    { action: 'delete', ...ref }]) {
+    const result = await desk(a, body);
+    expect(result.status).toBe(404);
+    expect(await result.text()).not.toContain('restricted');
+  }
+  for (const extra of [{ user: 'b' }, { previous: [thread] }, { role: 'assistant' }, { id: ref.id }]) {
+    expect((await desk(a, { action: 'send', message: 'find', ...extra })).status).toBe(400);
+  }
+  expect((await post('desk', a.key, { action: 'list' }, b.shelf.binding)).status).toBe(401);
+  expect(db.listener('https://elsewhere.test', 'b').desk.list(new Set(['restricted']))).toEqual([]);
+  const again = await login('b', false);
+  expect((await (await desk(again, { action: 'open', id: ref.id })).json()).thread).toEqual(thread);
+  expect((await desk(again, { action: 'delete', ...ref })).status).toBe(200);
+  expect((await desk(b, { action: 'send', message: 'more', thread: ref })).status).toBe(404);
+  for (const [url, options] of upstream.mock.calls) {
+    expect(new URL(String(url)).origin).toBe('https://abs.test');
+    expect(JSON.stringify(options)).not.toContain('Find restricted');
+  }
+});
+
+it('builds Desk follow-ups from the selected thread and visible shelf, guarding stale tabs and keeping filters temporary', async () => {
+  const { login, post } = await setup();
+  const a = await login('a', false);
+  const desk = (body: object) => post('desk', a.key, body, a.shelf.binding);
+  const first = await (await desk({ action: 'send', message: 'Recommend nature' })).json();
+  const ref = { id: first.thread.id, version: 1 };
+  expect(first.thread.turns[0].picks.map((p: { id: string }) => p.id)).toEqual(['garden', 'five', 'four']);
+  const other = await (await desk({ action: 'send', message: 'By Aster' })).json();
+  expect(other.thread.turns[0].picks).toMatchObject([{ id: 'moon' }]);
+  expect((await desk({ action: 'send', thread: ref, message: 'no imaginarygenre' })).status).toBe(422);
+  const next = await (await desk({ action: 'send', thread: ref, message: 'more' })).json();
+  expect(next.thread.turns[1].picks.map((p: { id: string }) => p.id)).toEqual(['three', 'two', 'one']);
+  expect((await desk({ action: 'send', thread: ref, message: 'more' })).status).toBe(409);
+  expect((await desk({ action: 'delete', ...ref })).status).toBe(404);
+  const refined = await (await desk({ action: 'send', thread: { ...ref, version: 2 }, message: 'by Aster' })).json();
+  expect(refined.thread.turns[2].picks).toEqual([]);
+  const fresh = await (await desk({ action: 'send', message: 'What should I listen to next?' })).json();
+  expect(fresh.thread.turns[0].picks[0].id).toBe('moon');
+  expect((await (await post('refresh', a.key, {}, a.shelf.binding)).json()).preferences).toEqual(a.shelf.preferences);
+});
+
+it('conceals Desk subjects and context after ABS revocation, including reference-only books', async () => {
+  const { login, post, flags } = await setup();
+  const a = await login('a', false);
+  const desk = (body: object) => post('desk', a.key, body, a.shelf.binding);
+  for (const message of ['Find one', 'Something like one']) {
+    const { thread } = await (await desk({ action: 'send', message })).json();
+    expect(thread.turns[0].picks.length).toBeGreaterThan(0);
+  }
+  flags.revokeFirst = true;
+  const { threads } = await (await desk({ action: 'list' })).json();
+  expect(threads).toHaveLength(2);
+  const retry = await desk({ action: 'send', message: 'by A or B' });
+  expect(retry.status).toBe(422);
+  expect((await retry.json()).threads).toEqual(threads);
+  for (const { id, title, version } of threads) {
+    expect(title).toBeNull();
+    expect((await desk({ action: 'open', id })).status).toBe(404);
+    expect((await desk({ action: 'send', thread: { id, version }, message: 'more' })).status).toBe(404);
+    expect((await desk({ action: 'delete', id, version })).status).toBe(200);
+  }
+  flags.empty = true;
+  const none = await (await desk({ action: 'send', message: 'Recommend something' })).json();
+  expect(none.thread.turns[0].picks).toEqual([]);
+  flags.empty = false;
+  flags.fail = true;
+  expect((await desk({ action: 'send', message: 'never stored' })).status).toBe(502);
+  flags.fail = false;
+  expect((await (await desk({ action: 'list' })).json()).threads).toHaveLength(1);
+});
+
+it('finds titles with articles, enforces time and saved exclusions, and omits alternate editions on more', async () => {
+  const { login, post, db } = await setup();
+  const base = db.getAllBooks().find(b => b.id === 'garden')!;
+  db.upsertBook({ ...base, title: 'The Girl on the Train', durationSeconds: 3600 });
+  db.upsertBook({ ...base, id: 'one', title: 'The Girl on the Train (Abridged)', absAddedAt: 0, durationSeconds: 1800 });
+  const a = await login('a', false);
+  const ask = async (message: string, id?: string) => {
+    const result = await post('desk', a.key, { action: 'send', message, thread: id ? { id, version: 1 } : undefined },
+      a.shelf.binding);
+    expect(result.status).toBe(200);
+    return (await result.json()).thread;
+  };
+  const title = await ask('Find The Girl on the Train');
+  expect(title.turns[0].picks).toMatchObject([{ id: 'garden' }]);
+  expect((await ask('under 1 hour', title.id)).turns[1].picks).toMatchObject([{ id: 'one' }]);
+  const nature = await ask('Nature');
+  expect(nature.turns[0].picks[0].id).toBe('garden');
+  const next = await ask('Show me more', nature.id);
+  expect(next.turns[1].picks.map((p: { id: string }) => p.id)).toEqual(['three', 'two']);
+  await a.change({ type: 'vote', bookId: 'garden', verdict: 'rejected' });
+  expect((await ask('Nature, unabridged')).turns[0].picks).toEqual([]);
+  expect((await ask('Nature')).turns[0].picks[0].id).toBe('five');
+});

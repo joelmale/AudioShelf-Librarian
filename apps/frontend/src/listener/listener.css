@@ -27,8 +27,7 @@
 .ls-app nav { margin-bottom: 18px; gap: 6px; }
 @media (max-width: 540px) {
   .ls-app nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  .ls-app nav button { grid-column: span 2; padding-inline: 6px; }
-  .ls-app nav button:nth-child(-n+2) { grid-column: span 3; }
+  .ls-app nav button { grid-column: span 3; padding-inline: 6px; }
 }
 .ls-intro { padding: 32px 0; }
 .ls-intro > div:first-child { max-width: 580px; }
@@ -147,3 +146,21 @@
 .ls-schedule .ls-panel { max-width: 100%; box-sizing: border-box; min-width: 0; }
 .ls-schedule [role=status] { color: #743a0b; margin: 0; }
 .ls-intro > div:first-child { min-width: 0; }
+
+.ls-desk-header, .ls-desk article, .ls-desk form { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ls-desk-header { flex-wrap: wrap; }
+.ls-desk-body { display: grid; grid-template-columns: minmax(180px, 28%) minmax(0, 1fr); gap: 18px; margin-top: 18px; }
+.ls-desk aside { display: grid; gap: 8px; align-content: start; }
+.ls-desk-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px; }
+.ls-desk-row button:first-child { justify-content: start; text-align: left; overflow-wrap: anywhere; }
+.ls-desk-row .ls-tools { grid-column: 1 / -1; padding: 8px 0; }
+.ls-desk-turn + .ls-desk-turn { margin-top: 24px; }
+.ls-desk .ls-question { background: #eaf3f1; border-radius: 14px 14px 3px 14px; padding: 12px; margin: 0 0 12px auto; width: fit-content; }
+.ls-desk article { border-top: 1px solid #dce2db; padding: 10px 0; }
+.ls-desk article > div, .ls-desk form label { min-width: 0; flex: 1; }
+.ls-desk form { align-items: end; margin-top: 18px; }
+@media (max-width: 680px) {
+  .ls-desk-body { grid-template-columns: minmax(0, 1fr); }
+  .ls-desk aside { max-height: 220px; overflow-y: auto; }
+  .ls-desk .ls-panel { padding: 14px; }
+}

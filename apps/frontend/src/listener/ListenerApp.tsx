@@ -3,6 +3,7 @@ import { Bookmark, Headphones, RefreshCw, SlidersHorizontal, ThumbsDown, ThumbsU
 import { ChipInput, appendChipTerm, appendChipTerms } from './ChipInput.js';
 import { HistorySchedule, type SyncSchedule } from './HistorySchedule.js';
 import { HistoryPreview, type HistoryReview } from './HistoryPreview.js';
+import { ListenerDesk } from './ListenerDesk.js';
 import './listener.css';
 
 type Edition = { language?: string | null; abridged?: boolean | null };
@@ -588,11 +589,12 @@ function Collection({ shelf, change, shown, denied, forget, libraryLanguages }: 
       return book ? [{ book, reason }] : [];
     });
   return <>
-    <nav aria-label="My books">{['For you', 'Next in series', 'Library', 'Saved', 'Scout'].map(name =>
+    <nav aria-label="My books">{['For you', 'Next in series', 'Library', 'Saved', 'Scout', 'Desk'].map(name =>
       <button key={name} aria-pressed={name === tab} onClick={() => {
         if (name !== tab) { setTab(name); setSearch(''); setEdition({}); setLimit(24); }
       }}>{name}</button>)}</nav>
-    {tab === 'Scout' ? <Scout key={shelf.syncedAt} binding={binding} denied={denied} forget={forget}
+    {tab === 'Desk' ? <ListenerDesk binding={binding} post={post} denied={denied} books={shelf.books} change={change} />
+      : tab === 'Scout' ? <Scout key={shelf.syncedAt} binding={binding} denied={denied} forget={forget}
       languages={shelf.scoutLanguages ?? []} /> : <>
     {searchable && <div className="ls-library-filters">
       <input aria-label="Search books" type="search" placeholder="Search title, author, narrator, genre or series"

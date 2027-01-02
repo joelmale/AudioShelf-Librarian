@@ -1050,3 +1050,76 @@ it.each([
   expect(element.textContent).toContain(text as string);
   expect(element.querySelector('input[type=password]')).toBeNull();
 });
+
+it('binds private Desk to the listener, sends only new text, reopens history and confirms deletion', async () => {
+  const summary = { id: 'private', title: 'Mystery under 10 hours', version: 1 };
+  const thread = { id: summary.id, turns: [{ question: summary.title, answer: 'One match',
+    picks: [{ id: 'one', title: 'Seaside', author: 'Leaf', reason: 'Matches mystery', durationSeconds: 3600 }] }] };
+  const history = { threads: [summary], thread };
+  const empty = { threads: [], thread: null };
+  const mock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(Response.json(empty))
+    .mockResolvedValueOnce(Response.json({ ...history, threads: [summary, { ...summary, id: 'b', title: 'Later revoked' }] }))
+    .mockResolvedValueOnce(Response.json({ ...history, error: 'Try another author' }, { status: 422 }))
+    .mockResolvedValueOnce(Response.json(history))
+    .mockResolvedValueOnce(Response.json(empty))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  const element = await render();
+  const click = (text: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(button => button.textContent === text)!.click());
+  const sent = () => {
+    const [url, init] = mock.mock.calls.at(-1)!;
+    expect(url).toBe('/api/listener/desk');
+    expect(new Headers(init!.headers).get('x-listener-binding')).toBe(shelf.binding);
+    return JSON.parse(String(init!.body));
+  };
+  await click('Desk');
+  expect(sent()).toEqual({ action: 'list' });
+  await click(summary.title);
+  await click('Send');
+  expect(sent()).toEqual({ action: 'send', message: summary.title });
+  expect(element.textContent).toContain('Seaside');
+  expect(element.textContent).toContain('60 min');
+  expect(element.textContent).toContain('Later revoked');
+  const input = element.querySelector('input')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'by A or B');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click('Send');
+  expect(sent()).toEqual({ action: 'send', message: 'by A or B', thread: { id: 'private', version: 1 } });
+  expect(element.textContent).toContain('Try another author');
+  expect(element.textContent).not.toContain('Later revoked');
+  expect(input.value).toBe('by A or B');
+  await click('New conversation');
+  expect(element.textContent).not.toContain('Seaside');
+  await click(summary.title);
+  expect(sent()).toEqual({ action: 'open', id: 'private' });
+  await act(async () => element.querySelector<HTMLButtonElement>('[aria-label^="Delete conversation"]')!.click());
+  expect(sent().action).toBe('open');
+  await click('Delete');
+  expect(sent()).toEqual({ action: 'delete', id: 'private', version: 1 });
+  expect(element.textContent).not.toContain('Seaside');
+  await click(summary.title);
+  await click('Send');
+  expect(element.textContent).not.toContain('Sam');
+  expect(element.textContent).not.toContain('Private Desk');
+});
+
+it('ignores late private Desk responses after signing out', async () => {
+  let complete!: (res: Response) => void;
+  const pending = new Promise<Response>(resolve => { complete = resolve; });
+  vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(Response.json(shelf))
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockReturnValueOnce(pending)
+    .mockResolvedValueOnce(new Response(null, { status: 204 }));
+  const element = await render();
+  const click = (text: string) => act(async () =>
+    Array.from(element.querySelectorAll('button')).find(button => button.textContent === text)!.click());
+  await click('Desk');
+  await click('Sign out');
+  await act(async () => complete(Response.json({ threads: [{ id: 'private', title: 'old title', version: 1 }], thread: null })));
+  expect(element.textContent).not.toContain('old title');
+  expect(element.querySelector('input[name=password]')).toBeTruthy();
+});

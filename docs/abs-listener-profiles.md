@@ -90,6 +90,16 @@ The two sources are clustered separately. Recency has a 180-day half-life. Idle 
 
 The listener service stores each issued list under a random ID with an ordered set of titles, zero-based ranks and scores. A visible For you tab acknowledges the list once. If that request fails, a vote confirms the comparison set in the same transaction as the vote. Unseen rows expire on the next list creation for that listener after a day. Displayed rows remain for evaluation. A list acknowledgment indicates a rendered list, not which individual cards the listener read. Library, Saved and Next in series votes affect taste without crediting the For you list. A bookmark alone never trains taste.
 
+## Private Desk
+
+Open **Desk** on your listener shelf. Try “What should I listen to next?”, “Mystery under ten hours” or “Next in the Harbor series”. Follow up with “by Jane Austen”, “in English” or “more”. A bookmark saves a pick to **Saved**. A suggestion by itself leaves your preferences, votes, impressions and listening history alone.
+
+- Desk uses the local English request parser and your personal shelf ranking. It checks visible titles, authors, series, genres, tags and narrator credits. A “like” reference uses genres from a matching title or author on your shelf. Unknown runtimes or edition details cannot satisfy required filters. Results depend on catalog coverage and the wording of the request.
+- A follow-up keeps earlier constraints in that conversation. A new topic replaces the previous topic. “More” skips previous picks, including recognized alternate editions. Choose **New conversation** to start without prior requests. A clarification leaves the draft editable and adds no turn.
+- Open a saved conversation to continue after signing in again. The first request supplies its title. You can keep 30 conversations of 20 exchanges each, with up to 500 characters per request. The trash button asks for confirmation before deleting the whole conversation. Reload Desk if another tab changed it.
+- Each action verifies the ABS account and visible library. Conversations containing a pick or reference that is no longer visible appear as **Library access changed**. You can delete them or reopen them if access returns. Only the server supplies prior turns. Listener Desk has no access to the operator’s Desk tools and sends no messages to external models or catalog providers.
+- Private means separate listener accounts in AudioShelf. The server stores messages and book IDs in the SQLite database until deletion. Anyone with database or snapshot access can read them. Restrict operator access and protect backups, which can retain deleted messages.
+
 ## Listener Scout
 
 Open **Scout** and choose **Keywords** for a title or author, or **Describe** for a short request in English. Use **Max hours** for a duration constraint. Many Apple audiobook records lack a runtime. A time limit excludes these along with longer books. Leave the field blank to include unknown runtimes.
@@ -137,4 +147,4 @@ On the next shelf refresh after the catalog import, Library shows **Liked in Sco
 - Use separate accounts to test the same title at different list positions. Verify a missing display acknowledgment does not lose the alternatives to a vote, and cross-account IDs cannot attach a vote.
 - Check that a missing upstream progress array preserves the previous snapshot. Confirm the operator can continue catalog sync.
 - Run the same Scout search on two accounts. Hide a title on one, repeat the search on both, then restore it from My Scout votes. Check the account with a favorite author gets a matching reason when that author appears.
-- Pending work includes live validation of scheduled imports, per-listener Desk conversations and long-term ranking evaluation. It reads the latest session page and uses the verified progress snapshot for taste. It requests visible library IDs on each shelf action. Measure latency on larger libraries before introducing any permission cache.
+- Pending work includes live validation of scheduled imports and Desk isolation, plus long-term ranking evaluation. It reads the latest session page and uses the verified progress snapshot for taste. It requests visible library IDs on each shelf action. Measure latency on larger libraries before introducing any permission cache.

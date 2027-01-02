@@ -1,3 +1,4 @@
+import { ListenerDeskStore, deskSchema } from './listenerDeskStore.js';
 import { scheduleSchema } from './listenerScheduleStore.js';
 import { ScoutStore, scoutSchema } from './scoutStore.js';
 import { languageFilter } from '../edition.js';
@@ -58,6 +59,7 @@ CREATE INDEX IF NOT EXISTS listener_picks_pending
   ON listener_picks(listener, created_at) WHERE shown_at IS NULL;
 ${scheduleSchema}
 ${scoutSchema}
+${deskSchema}
 `;
 
 const terms = z.array(z.string().trim().min(1).max(100)).max(30);
@@ -86,6 +88,7 @@ export class ListenerStore {
       .get(server, user) as { id: number }).id;
   }
 
+  get desk() { return new ListenerDeskStore(this.db, this.id); }
   get scout() { return new ScoutStore(this.db, this.id); }
 
   get syncedAt() {

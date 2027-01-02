@@ -20,7 +20,9 @@ const normalize = (term: string) => term.trim().toLowerCase();
 // This path has no access to global listening history, chat or saved intents.
 // Filter the catalog before clustering, ranking, counting or serializing.
 export function listenerShelf(db: CuratorDb, state: ReturnType<typeof resolveScoutVotes>,
-  books: Book[], model: string, now: number) {
+  books: Book[], model: string, now: number,
+  include?: (book: Book, tags: readonly BookTag[] | undefined, next: boolean) => boolean,
+  omit?: ReadonlySet<string>) {
   const { votes, progress, saved, syncedAt, preferences } = state;
   const allowed = new Set(books.map(b => b.id));
   const store = new EmbeddingStore(db.getAllBookEmbeddings(model || undefined).filter(e => allowed.has(e.bookId)));
@@ -60,7 +62,8 @@ export function listenerShelf(db: CuratorDb, state: ReturnType<typeof resolveSco
     && matchesEdition(editions.get(b.id)!, preferences)
     && !series.withheld.has(b.id)
     && !credits.get(b.id)?.some(name => excluded.has(normalizedCredit(name)))
-    && !matchesAnyGenre(b.genres, bookTagsByBookId.get(b.id), avoid, aliasLookup));
+    && !matchesAnyGenre(b.genres, bookTagsByBookId.get(b.id), avoid, aliasLookup)
+    && (!include || include(b, bookTagsByBookId.get(b.id), series.next.has(b.id))));
   const ranked = rankBooks({
     candidates, weights: { semantic: 0, tag: 0, reception: 0, taste: profile.summary.available ? 0.5 : 0 },
     tastePrior: book => profile.scoreFor(book.id),
@@ -82,7 +85,12 @@ export function listenerShelf(db: CuratorDb, state: ReturnType<typeof resolveSco
   }).sort((a, b) => b.score - a.score || b.added - a.added || a.title.localeCompare(b.title));
   // Choose an edition after all exclusions and scoring, before the top-12 cutoff.
   const seen = new Set<string>();
+  for (const id of omit ?? []) {
+    const work = series.editions.get(id);
+    if (work) seen.add(work);
+  }
   const unique = ranked.filter(({ id }) => {
+    if (omit?.has(id)) return false;
     const work = series.editions.get(id);
     if (!work) return true;
     if (seen.has(work)) return false;

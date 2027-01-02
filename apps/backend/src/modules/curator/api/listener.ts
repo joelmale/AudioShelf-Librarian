@@ -12,6 +12,8 @@ import {
   normalizeAbsListenerServer,
   readListenerCookie,
 } from '../../../security/listenerSessions.js';
+import { listenerDesk } from '../core/feedback/listenerDesk.js';
+import { deskRequest } from '../core/feedback/listenerDeskStore.js';
 import { changeSchema } from '../core/feedback/listenerStore.js';
 import { buildGenreAliasLookup } from '../core/feedback/genreMatching.js';
 import type { ListenerScheduler } from '../core/feedback/listenerScheduler.js';
@@ -231,13 +233,14 @@ export function listenerRouter(
     res.json(buildListenerCharts(loaded.feeds, books, state, Date.now(), loaded.fetchedAt));
   });
 
-  router.post(['/open', '/sync/preview', '/sync', '/refresh', '/change', '/shown'], async (req, res) => {
+  router.post(['/open', '/sync/preview', '/sync', '/refresh', '/change', '/shown', '/desk'], async (req, res) => {
     const id = key(req);
     const binding = req.path === '/open' ? undefined : req.get('x-listener-binding') ?? '';
     const change = req.path === '/change' ? changeSchema.safeParse(req.body) : null;
     const shown = req.path === '/shown' ? shownSchema.safeParse(req.body) : null;
     const confirmation = req.path === '/sync' ? confirmImport.safeParse(req.body) : null;
-    const parsed = change ?? shown ?? confirmation ?? empty.safeParse(req.body);
+    const desk = req.path === '/desk' ? deskRequest.safeParse(req.body) : null;
+    const parsed = desk ?? change ?? shown ?? confirmation ?? empty.safeParse(req.body);
     if (!parsed.success) { res.sendStatus(400); return; }
     const { client, id: user, username, binding: current, progress } = await sessions.verify(id, binding);
     // Recheck visibility after fetching history, immediately before use.
@@ -249,6 +252,11 @@ export function listenerRouter(
     const allowed = new Set(books.map(book => book.id));
     const store = db.listener(server, user);
     sessions.check(id, current);
+    if (desk?.success) {
+      const { status, body } = listenerDesk(desk.data, db, store, books, visible, config.embeddingModel);
+      res.status(status).json(body);
+      return;
+    }
     if (shown?.success) {
       res.sendStatus(store.markShown(shown.data.slateId, allowed, Date.now()) ? 204 : 404);
       return;

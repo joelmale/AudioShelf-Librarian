@@ -24,8 +24,11 @@ Temporary progress was cleared. Verify the portal after rollout.
 
 [Scout narrator and series credits](abs-listener-profiles.md#scout-narrator-and-series-credits)
 are on main at `1226f4f`. CI, SAST, DAST and image publication passed.
-The local `codex/listener-scheduled-sync` branch adds [opt-in scheduled sync](abs-listener-profiles.md#scheduled-listening-history-sync).
+[Opt-in scheduled sync](abs-listener-profiles.md#scheduled-listening-history-sync)
+is on main at `88ac4b8`. CI, SAST, DAST and image publication passed.
 Test on staging with its own key and separate accounts before rollout.
+The local `codex/listener-private-desk` branch adds [private Desk conversations](abs-listener-profiles.md#private-desk).
+Verify isolation and permission changes with two staging listeners.
 
 ## Narrated collection intake — 2026-12-14
 

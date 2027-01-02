@@ -12,8 +12,8 @@
 | 2. Personalized external discovery | Deployed for keyword search | [Listener Scout](abs-listener-profiles.md#listener-scout) reranks Apple Books matches locally. Listeners can hide and restore titles. Scout filters out titles once they appear in the listener’s library. See the vote handoff below. |
 | 2. Scout votes on imported titles | Deployed | [Vote handoff](abs-listener-profiles.md#when-a-scout-title-joins-your-library) applies to unique visible matches. Two-account verification on a live server is pending. |
 | 3. Natural-language requests and audiobook ranking | Describe, narrator preferences, series picks and edition filters on main | Local English interpretation supports mood and topic preferences, genre hints from references, required authors, runtime, listed-genre exclusions and three refinements. [Narrators and series](abs-listener-profiles.md#narrators-and-series) use the visible library. [Language and abridgement filters](abs-listener-profiles.md#language-and-abridgement) use ABS metadata and explicit edition labels. [Scout on main](abs-listener-profiles.md#scout-narrator-and-series-credits) checks Apple Books editions for narrator and series evidence. |
-| Scheduled history sync | Local feature branch | [Opt-in sync](abs-listener-profiles.md#scheduled-listening-history-sync) needs a separate key and staging verification. |
-| Private Desk conversations | Planned | Verify account isolation before sharing any conversation context. |
+| Scheduled history sync | On main | [Opt-in sync](abs-listener-profiles.md#scheduled-listening-history-sync) needs a separate key and staging verification. |
+| Private Desk conversations | Local feature branch | [Listener Desk](abs-listener-profiles.md#private-desk) supports saved conversations, local follow-ups and deletion. Two-account tests cover isolation and revoked titles. Verify on staging. |
 
 **Next priority** — Complete the remaining [two-account checks](#first-release-test) after rollout. The offline evaluation framework is ready. [The query template](../scripts/fixtures/retrieval-acceptance-queries.v1.json) now maps all ten Phase 4 cases, `npm run eval:ranking:synthetic` reproduces a deterministic offline 7-config comparison, and [the human worksheet](ranking-human-evaluation-worksheet.md) awaits real-library judgments. Keep private data out of Git.
 
@@ -44,7 +44,7 @@ Keep one server-wide catalog, tag set and embedding index. Each signed-in listen
 
 - For households using local ABS credentials, prefer the [ABS client authentication flow](https://audiobookshelf.org/docs/documentation/server-management/api-keys/) supported by the installed server. Verify the identity through the ABS API. Retain no passwords. Use a secure server-side session and keep any renewable ABS credentials encrypted on the server. Offer a review before saving listening history. Make offline refresh opt-in and revocable.
 - If both applications already use [a common OIDC provider](https://audiobookshelf.org/docs/documentation/server-management/oidc-authentication/), reuse the existing AudioShelf bearer-token verification. Bind the verified issuer and subject to an independently verified ABS account. A shared provider alone does not grant ABS API access. Never link by display name or guessed email.
-- Keep the configured service credential for catalog administration. Resolve the active listener from the authenticated session on every request. Reject unlinked users on personal endpoints. Listeners can vote, bookmark and sync their own history without gaining curation, download, settings or global sync privileges. Apply the same boundary to future Desk conversations.
+- Keep the configured service credential for catalog administration. Resolve the active listener from the authenticated session on every request. Reject unlinked users on personal endpoints. Listeners can vote, bookmark and sync their own history without gaining curation, download, settings or global sync privileges. Apply the same boundary to Desk conversations.
 - Respect [ABS access restrictions](https://audiobookshelf.org/docs/documentation/server-management/user-management/) for libraries, tags and explicit content. Limit eligible books before retrieval, model context, recommendations, explanations and search suggestions. Recheck permissions on access changes. Deny private access when identity or permissions cannot be verified.
 
 ### Data model — design targets
@@ -77,7 +77,7 @@ The local check also verified opposite votes and a one-account bookmark after re
 - [ ] **Scheduled history** — Enable one account only. Sign out, restart and check the next import. Confirm that outages preserve the last snapshot and disabling an ABS account ends its schedule. Then enroll the second account, turn off its schedule during a run and verify no late write.
 - [ ] **Operator boundary** — Check that ordinary listeners cannot access management, event sockets or MCP. Verify authenticated operator access in a separately configured administrator session.
 
-When Desk ships, check that thread IDs, private titles and model context stay isolated by account. When scheduled sync ships, verify that disabling the account stops it.
+Start a Desk conversation with each listener. Switch accounts and confirm that titles, follow-ups and deletion stay private. Revoke access to a suggested book and verify that reopening the conversation fails and its title disappears. Verify that disabling an ABS account stops its scheduled sync.
 
 ## Original assessment at 6ffd4ec
 
